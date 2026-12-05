@@ -10,7 +10,6 @@ The camera's own darkroom, in your hand: the same 68 film stocks, the same grain
 print sizes, with no computer in the way.
 
 [![Download the APK](https://img.shields.io/badge/download-APK-eca834?style=for-the-badge&logo=android&logoColor=white)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
-[![Buy the developer a coffee](https://img.shields.io/badge/Buy%20the%20developer%20a%20coffee-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buy.stripe.com/7sY14p8d93QE5Ny5M58so02)
 
 [![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-3b352f)](LICENSE)
 [![Latest release](https://img.shields.io/badge/latest-1.2.11-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
