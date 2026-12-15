@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
+import android.util.AttributeSet;
 import android.view.ScaleGestureDetector;
 import android.view.View;
 
@@ -38,11 +39,25 @@ public class PreviewView extends View {
     private final Paint divider = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    private final ScaleGestureDetector scaleDetector;
-    private final GestureDetector tapDetector;
+    private ScaleGestureDetector scaleDetector;
+    private GestureDetector tapDetector;
 
     public PreviewView(Context c) {
         super(c);
+        init(c);
+    }
+
+    public PreviewView(Context c, AttributeSet a) {
+        super(c, a);
+        init(c);
+    }
+
+    public PreviewView(Context c, AttributeSet a, int defStyle) {
+        super(c, a, defStyle);
+        init(c);
+    }
+
+    private void init(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
         divider.setColor(0xFFE0A33E);
         divider.setStrokeWidth(3f * d);

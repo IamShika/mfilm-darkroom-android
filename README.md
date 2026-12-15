@@ -12,7 +12,7 @@ print sizes, with no computer in the way.
 [![Download the APK](https://img.shields.io/badge/download-APK-eca834?style=for-the-badge&logo=android&logoColor=white)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 
 [![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-3b352f)](LICENSE)
-[![Latest release](https://img.shields.io/badge/latest-1.2.13-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
+[![Latest release](https://img.shields.io/badge/latest-1.2.14-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 [![Films](https://img.shields.io/badge/films-68-3b352f)](FILMS.md)
 [![Android](https://img.shields.io/badge/android-10%2B-3b352f)](#build-it)
 
