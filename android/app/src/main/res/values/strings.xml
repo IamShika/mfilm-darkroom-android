@@ -3,7 +3,20 @@
     <string name="app_name">M-Film Darkroom</string>
     <string name="title">M-FILM</string>
     <string name="subtitle">darkroom · develop your rolls on the phone</string>
-    <string name="pick">Choose photos or RAW files</string>
+    <string name="pick">Pick RAW or other files</string>
+    <string name="pick_gallery">Pick photos from the gallery</string>
+    <string name="stopping">Stopping…</string>
+    <string name="stopped_line">Stopped.</string>
+    <string name="stopped_by_user">Cancel all jobs: stopping.</string>
+    <string name="done_counts">%1$d developed, %2$d skipped, %3$d failed.</string>
+    <string name="dup_skipped">already exported, skipped</string>
+    <string name="dup_title">Already exported</string>
+    <string name="dup_message">This print is already in Pictures/%2$s:\n\n%1$s</string>
+    <string name="dup_all">Do this to all images in the same situation</string>
+    <string name="dup_replace">Replace</string>
+    <string name="dup_keep">Keep both · add a number</string>
+    <string name="dup_skip">Skip this image</string>
+    <string name="dup_cancel_all">Cancel all jobs</string>
     <string name="open_roll">Open a roll (ROLL_NNN.TXT)</string>
     <string name="no_files">No files chosen.</string>
     <string name="starting">Starting the darkroom…</string>
@@ -13,6 +26,7 @@
     <string name="lossless">Lossless PNG (no JPEG artefacts)</string>
     <string name="print_too_big">%1$s: not enough memory for a print that size. Try Large, or Sharpen off.</string>
     <string name="develop">DEVELOP</string>
+    <string name="stop">STOP</string>
     <string name="open_gallery">Open gallery</string>
     <string name="share">Share the print</string>
     <string name="share_print">Share the print</string>
@@ -24,6 +38,20 @@
     <string name="engine_failed">The darkroom didn\'t start: %1$s</string>
     <string name="choose_first">Choose the files first.</string>
     <string name="developing">Developing %1$d frame(s) with %2$s…</string>
+
+    <string name="tone_title">TONE · BEFORE THE FILM</string>
+    <string name="tone_exposure">Exposure</string>
+    <string name="tone_contrast">Contrast</string>
+    <string name="tone_highlights">Highlights</string>
+    <string name="tone_blacks">Blacks</string>
+    <string name="tone_whites">Whites</string>
+    <string name="tone_vibrance">Vibrance</string>
+    <string name="tone_bw">Black &amp; white</string>
+    <string name="update_available">Update available · v%1$s · tap to install</string>
+    <string name="update_downloading">Downloading the update…</string>
+    <string name="update_failed">Update download failed. Tap to try again.</string>
+    <string name="update_installing">Opening the installer…</string>
+    <string name="update_install_failed">Allow installs from this app, then tap the update again.</string>
 
     <string name="adjust_title">SHADOWS · GRAIN · SHARPEN · GLOW</string>
     <string name="shadow">Shadows</string>
@@ -56,7 +84,7 @@
     <string name="preview_empty">Choose a frame to see the preview.</string>
     <string name="preview_working">Previewing…</string>
     <string name="preview_ready">preview · %1$s · %2$s · hold to compare</string>
-    <string name="preview_ready_tap">frame %3$d of %4$d · %2$s · %1$s · tap for the next, hold to compare</string>
+    <string name="preview_ready_tap">frame %3$d of %4$d · %2$s · %1$s · hold to compare</string>
     <string name="preview_failed">Can\'t preview: %1$s</string>
 
     <string name="frame_title">STRAIGHTEN · CROP</string>

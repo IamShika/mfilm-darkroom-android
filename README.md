@@ -12,7 +12,7 @@ print sizes, with no computer in the way.
 [![Download the APK](https://img.shields.io/badge/download-APK-eca834?style=for-the-badge&logo=android&logoColor=white)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 
 [![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-3b352f)](LICENSE)
-[![Latest release](https://img.shields.io/badge/latest-1.2.11-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
+[![Latest release](https://img.shields.io/badge/latest-1.2.12-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 [![Films](https://img.shields.io/badge/films-68-3b352f)](FILMS.md)
 [![Android](https://img.shields.io/badge/android-10%2B-3b352f)](#build-it)
 
@@ -31,14 +31,22 @@ puts on the card in `ML/DARKROOM`. Nothing from *Darkrooms* is used or reverse e
 
 ## What it does
 
-* pick RAW files or photos (one or many) with Android's file picker — from the phone, an SD card,
-  or a USB card reader, the folder `DCIM/100CANON` on a card that came out of the camera
+* pick RAW files (one or many) with Android's file picker — from the phone, an SD card, or a USB
+  card reader, the folder `DCIM/100CANON` on a card that came out of the camera
+* or **pick straight from the phone's gallery**: the *Pick photos from the gallery* button opens
+  the system photo picker (Android 13+) or the image chooser, so Photos and Gallery show up; the
+  file picker never lists them because a gallery app is not a file provider
 * or open a CR2 from a file manager and share one to it from another app — the frame is added to
   the queue and developed with the film and size already chosen
 * see the frame **before** you develop it: the preview panel runs the same engine at its 720 × 480
-  print, so the look on screen is the look DEVELOP writes — tap the preview to go through the
-  picked frames one at a time. The frame is decoded once and kept, so a slider or another film
-  redraws it in a moment instead of reading the RAW again
+  print, so the look on screen is the look DEVELOP writes. A **strip of thumbnails** sits under the
+  preview — every picked frame is selectable, the one on show is ringed in amber, tap another to
+  switch to it. The frame is decoded once and kept, so a slider or another film redraws it in a
+  moment instead of reading the RAW again
+* **tone the picture before the film**: Exposure, Contrast, Highlights, Blacks, Whites, Vibrance and
+  Black & white sliders sit above the rest of the knobs and are applied to the picture *before* the
+  film's colour table, so the film sees the frame as you ask. The preview and every print go
+  through the same values, and a saved preset keeps them too
 * choose one of the **68 film stocks** on a shelf like the camera's — COLOUR / SLIDE / B&W / CINE,
   canisters in their box colours, with the film's blurb, ISO and process under the name
 * **find a film**: the search box above the tabs looks through every group at once by name, brand,
@@ -74,6 +82,18 @@ puts on the card in `ML/DARKROOM`. Nothing from *Darkrooms* is used or reverse e
   `Pictures/M-Film/ROLL_NNN`, and every batch adds its frames to a `manifest.csv` beside them (the
   film, every knob — shadows, glow, grain, sharpen — the size, the stamp, the time and the file it
   wrote)
+* **stop a roll**: the STOP button beside DEVELOP ends the batch — the frame in progress gives up at
+  its next step, the rest of the queue is dropped, and the frames already written stay in the gallery
+* **already exported?** — if a print with the same name is in `Pictures/M-Film` (same frame, same
+  film, same time), the app asks: **Replace** it, **Keep both** (the new one gets `(1)`, `(2)`, … at
+  the end of its name), **Skip** this image, or **Cancel all jobs**. A *Do this to all images in the
+  same situation* tick answers the same way for the rest of the batch
+* **the app updates itself**: on launch it asks GitHub for the latest release; when there is a newer
+  one a button at the foot of the page says so, downloads the APK with Android's download manager,
+  and hands it to the installer (Android will ask once to allow installs from this app)
+* **no cache hoarding**: the RAW copies and intermediate JPEGs a preview or a batch makes are
+  working files only — the cache is swept on launch, a frame's copy is dropped when the next one
+  is previewed, and the batch folder is emptied when the roll ends
 * **share the print** — the last print DEVELOP wrote goes to whichever app the phone offers
   (messages, mail, Drive, a photo editor) from one button under the log
 * **print it lossless, or at the quality you choose** — the JPEG's quality 40–100, or a **Lossless

@@ -173,6 +173,11 @@ void fos_dev_adjust(struct fos_dev *d, int shadows, int style, int amount, int r
 /* the film stock's grain on the print, 0..200 percent: 100 is the stock's own,
  * 0 leaves it off, 200 twice as much (0 is what a frame gets before this) */
 void fos_dev_grain(struct fos_dev *d, int percent);
+/* the picture's own tone, before the film's table: exposure, contrast,
+ * highlights, blacks, whites, vibrance and black-and-white, each -100..100
+ * (bw 0..100). All 0 leaves the frame as it is. */
+void fos_dev_tone(struct fos_dev *d, int exposure, int contrast, int highlights, int blacks,
+                  int whites, int vibrance, int bw);
 /* work for about budget_ms; returns progress 0..1000, 1000 when the print
  * is written, or < 0 when the frame can't be developed */
 int fos_dev_step(struct fos_dev *d, int budget_ms);

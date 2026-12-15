@@ -80,10 +80,41 @@ final class PictureLoader {
      */
     static Bitmap load(File file, String name) throws IOException {
         Bitmap b = null;
-        if (isOtherRaw(name)) b = embeddedJpeg(file);
+        if (isOtherRaw(name)) b = embeddedJpeg(file, 0);
         if (b == null) b = decode(file);
         if (b == null) throw new IOException(name + " has no picture this app can read");
         return upright(file, b);
+    }
+
+    /**
+     * A small copy of the frame for the strip under the preview: a picture's
+     * own pixels brought down, or the JPEG a RAW carries (the camera's CR2
+     * too). Null when the file has no picture this app can read.
+     */
+    static Bitmap thumb(File file, String name, int wantH) {
+        Bitmap b = null;
+        if (isCr2(name) || isOtherRaw(name)) b = embeddedJpeg(file, wantH);
+        if (b == null) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), o);
+            if (o.outWidth < 1 || o.outHeight < 1) return null;
+            int sample = 1;
+            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= wantH * 2) sample *= 2;
+            o.inSampleSize = sample;
+            o.inJustDecodeBounds = false;
+            b = BitmapFactory.decodeFile(file.getAbsolutePath(), o);
+        }
+        if (b == null) return null;
+        int max = Math.max(b.getWidth(), b.getHeight());
+        if (max > wantH * 4) {
+            double k = (double) wantH * 4 / max;
+            Bitmap small = Bitmap.createScaledBitmap(b, Math.max(1, (int) (b.getWidth() * k)),
+                    Math.max(1, (int) (b.getHeight() * k)), true);
+            if (small != b) b.recycle();
+            b = small;
+        }
+        try { return upright(file, b); } catch (Exception e) { return b; }
     }
 
     private static String ext(String name) {
@@ -109,7 +140,7 @@ final class PictureLoader {
      * pairing 0xFFD8 with 0xFFD9 (nested ones, as a preview's own thumbnail is,
      * counted); the biggest pair is the frame, and only its bytes are read.
      */
-    private static Bitmap embeddedJpeg(File file) {
+    private static Bitmap embeddedJpeg(File file, int wantH) {
         long start = -1, bestStart = -1, bestLen = 0;
         try (RandomAccessFile f = new RandomAccessFile(file, "r")) {
             long n = f.length();
@@ -146,6 +177,13 @@ final class PictureLoader {
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth < 1 || o.outHeight < 1) return null;
+            if (wantH > 0) {
+                int sample = 1;
+                while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= wantH * 2) sample *= 2;
+                o.inSampleSize = sample;
+                o.inJustDecodeBounds = false;
+                return BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            }
             int budget = pixelBudget();
             o.inSampleSize = sampleSize(o.outWidth, o.outHeight, budget);
             o.inJustDecodeBounds = false;

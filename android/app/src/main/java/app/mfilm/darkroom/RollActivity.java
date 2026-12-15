@@ -330,7 +330,8 @@ public class RollActivity extends Activity {
             try {
                 copy(frames.get(i), raw);
                 int r = MfilmNative.develop(raw.getAbsolutePath(), jpeg.getAbsolutePath(),
-                        filmIndex, 0, 0, 0, 0, 0, 0, 0, 0, 100, 92, 0, "", null);
+                        filmIndex, 0, 0, 0, 0, 0, 0, 0, 0, 100,
+                        0, 0, 0, 0, 0, 0, 0, 92, 0, "", null);
                 raw.delete();
                 if (r == 0) {
                     Bitmap b = decode(jpeg, 480);
@@ -569,6 +570,20 @@ public class RollActivity extends Activity {
     }
 
     /* ------------------------------------------------------------- plumbing */
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        deleteTree(new File(getCacheDir(), "roll"));
+    }
+
+    private static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] fs = f.listFiles();
+            if (fs != null) for (File c : fs) deleteTree(c);
+        }
+        f.delete();
+    }
 
     private String read(Uri doc) throws IOException {
         try (InputStream in = getContentResolver().openInputStream(doc)) {

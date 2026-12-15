@@ -21,6 +21,16 @@
 
 static char last_error[512] = "";
 
+/* the STOP button: a frame in progress gives up at its next step (set from
+ * the UI thread; the engine runs on the batch thread with the lock held) */
+static volatile int stop_requested = 0;
+
+JNIEXPORT void JNICALL JNI_FN(stop)(JNIEnv *env, jclass cls)
+{
+    (void) env; (void) cls;
+    stop_requested = 1;
+}
+
 /* one frame at a time: the film's table, the grain plate and the preview's
  * kept decode are all in one darkroom */
 static pthread_mutex_t engine_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -130,6 +140,7 @@ static int run_develop(JNIEnv *env, struct fos_dev *d, const char *out, jint siz
     }
 
     /* the JPEG (or the lossless PNG) before the first step, and the bigger print too */
+    stop_requested = 0;
     fos_dev_quality(d, quality);
     if (png) fos_dev_png(d, out); else fos_dev_jpeg(d, out);
     if (size > FOS_SIZE_S) fos_dev_big(d, size, 0);
@@ -138,7 +149,15 @@ static int run_develop(JNIEnv *env, struct fos_dev *d, const char *out, jint siz
     int p = 0;
     while ((p = fos_dev_step(d, 40)) >= 0 && p < 1000)
     {
+        if (stop_requested) break;
         if (mid) (*env)->CallVoidMethod(env, progress, mid, p);
+    }
+    if (stop_requested)
+    {
+        snprintf(last_error, sizeof(last_error), "Stopped");
+        fos_dev_free(d);
+        remove(print);
+        return -1;
     }
     if (p < 0)
     {
@@ -174,8 +193,10 @@ static int run_develop(JNIEnv *env, struct fos_dev *d, const char *out, jint siz
 JNIEXPORT jint JNICALL JNI_FN(develop)(JNIEnv *env, jclass cls, jstring jcr2, jstring jout,
                                        jint film, jint size, jint stamp,
                                        jint shadows, jint style, jint amount, jint range,
-                                       jint spread, jint warmth, jint grain, jint quality, jint png,
-                                       jstring jwhen, jobject progress)
+                                       jint spread, jint warmth, jint grain,
+                                       jint exposure, jint contrast, jint highlights,
+                                       jint blacks, jint whites, jint vibrance, jint bw,
+                                       jint quality, jint png, jstring jwhen, jobject progress)
 {
     const char *cr2 = (*env)->GetStringUTFChars(env, jcr2, 0);
     const char *out = (*env)->GetStringUTFChars(env, jout, 0);
@@ -203,6 +224,7 @@ JNIEXPORT jint JNICALL JNI_FN(develop)(JNIEnv *env, jclass cls, jstring jcr2, js
     {
         fos_dev_adjust(d, shadows, style, amount, range, spread, warmth);
         fos_dev_grain(d, grain);
+        fos_dev_tone(d, exposure, contrast, highlights, blacks, whites, vibrance, bw);
         r = run_develop(env, d, out, size, stamp, quality, png, progress);
     }
     (*env)->ReleaseStringUTFChars(env, jcr2, cr2);
@@ -218,8 +240,10 @@ JNIEXPORT jint JNICALL JNI_FN(develop)(JNIEnv *env, jclass cls, jstring jcr2, js
 JNIEXPORT jint JNICALL JNI_FN(developImage)(JNIEnv *env, jclass cls, jintArray jpixels, jint pic_w,
                                             jint pic_h, jstring jout, jint film, jint size,
                                             jint stamp, jint shadows, jint style, jint amount,
-                                            jint range, jint spread, jint warmth, jint grain, jint quality,
-                                            jint png, jstring jwhen, jobject progress)
+                                            jint range, jint spread, jint warmth, jint grain,
+                                            jint exposure, jint contrast, jint highlights,
+                                            jint blacks, jint whites, jint vibrance, jint bw,
+                                            jint quality, jint png, jstring jwhen, jobject progress)
 {
     const char *out = (*env)->GetStringUTFChars(env, jout, 0);
     const char *when = jwhen ? (*env)->GetStringUTFChars(env, jwhen, 0) : 0;
@@ -263,6 +287,7 @@ JNIEXPORT jint JNICALL JNI_FN(developImage)(JNIEnv *env, jclass cls, jintArray j
     {
         fos_dev_adjust(d, shadows, style, amount, range, spread, warmth);
         fos_dev_grain(d, grain);
+        fos_dev_tone(d, exposure, contrast, highlights, blacks, whites, vibrance, bw);
         r = run_develop(env, d, out, size, stamp, quality, png, progress);
     }
     free(rgb);
@@ -443,7 +468,10 @@ JNIEXPORT jint JNICALL JNI_FN(previewOpenImage)(JNIEnv *env, jclass cls, jintArr
  * develop writes, without reading the RAW again. */
 JNIEXPORT jint JNICALL JNI_FN(previewRender)(JNIEnv *env, jclass cls, jint film, jint shadows,
                                              jint style, jint amount, jint range, jint spread,
-                                             jint warmth, jint grain, jint stamp, jstring jout)
+                                             jint warmth, jint grain,
+                                             jint exposure, jint contrast, jint highlights,
+                                             jint blacks, jint whites, jint vibrance, jint bw,
+                                             jint stamp, jstring jout)
 {
     const char *out = (*env)->GetStringUTFChars(env, jout, 0);
     if (!out)
@@ -469,6 +497,7 @@ JNIEXPORT jint JNICALL JNI_FN(previewRender)(JNIEnv *env, jclass cls, jint film,
     }
     fos_dev_adjust(pv, shadows, style, amount, range, spread, warmth);
     fos_dev_grain(pv, grain);
+    fos_dev_tone(pv, exposure, contrast, highlights, blacks, whites, vibrance, bw);
     fos_dev_stamp(pv, stamp);
     fos_dev_jpeg(pv, out);
     int p = 0;

@@ -45,7 +45,9 @@ final class MfilmNative {
      */
     static native int develop(String cr2, String outPath, int film, int size, int stamp,
                               int shadows, int style, int amount, int range, int spread, int warmth,
-                              int grain, int quality, int png, String when, Progress progress);
+                              int grain, int exposure, int contrast, int highlights,
+                              int blacks, int whites, int vibrance, int bw,
+                              int quality, int png, String when, Progress progress);
 
     /**
      * Develop a picture that is not a CR2 -- an image, or the preview a RAW of
@@ -54,8 +56,10 @@ final class MfilmNative {
      */
     static native int developImage(int[] pixels, int w, int h, String outPath, int film, int size,
                                    int stamp, int shadows, int style, int amount, int range,
-                                   int spread, int warmth, int grain, int quality, int png, String when,
-                                   Progress progress);
+                                   int spread, int warmth, int grain,
+                                   int exposure, int contrast, int highlights,
+                                   int blacks, int whites, int vibrance, int bw,
+                                   int quality, int png, String when, Progress progress);
 
     /**
      * Keep a CR2 decoded for the next previews, keyed by key (the app's own
@@ -73,7 +77,13 @@ final class MfilmNative {
 
     /** Draw the kept frame with the knobs on screen, into jpeg. 0 when written. */
     static native int previewRender(int film, int shadows, int style, int amount, int range,
-                                    int spread, int warmth, int grain, int stamp, String jpeg);
+                                    int spread, int warmth, int grain,
+                                    int exposure, int contrast, int highlights,
+                                    int blacks, int whites, int vibrance, int bw,
+                                    int stamp, String jpeg);
+
+    /** Stop the develop in progress: it ends at its next step (STOP button). */
+    static native void stop();
 
     /** Let the kept frame go (before a batch, or when the app is done). */
     static native void previewClose();

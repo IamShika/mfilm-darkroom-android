@@ -458,6 +458,11 @@ struct fos_dev
     /* the phone's knobs (fos_dev_adjust, fos_dev_grain) */
     int shadows, bloom_style, bloom_amount, bloom_range, bloom_spread, bloom_warmth;
     int grain_adj;                      /* the film stock's grain, 0..200 percent */
+    /* the phone's tone knobs (fos_dev_tone): applied to the linear light
+     * before the film's table, so the film sees the frame as asked */
+    int tone_exp, tone_con, tone_hi, tone_bl, tone_wh, tone_vib, tone_bw;
+    int tone_any;
+    uint16_t tone_lut[4097];
     int quality;                        /* the JPEG's quality, 1..100 (the print's, and the big print's) */
     uint16_t *bloom;                    /* the glow, GW x GH, 1/256 of a level */
     int bloom_tint[3], bloom_gain;      /* its colour and strength (1/256) */
@@ -2477,6 +2482,97 @@ static void glow_pos(int p, int n, uint8_t *cell, uint8_t *frac)
  * it send over what it sends itself: a highlight's own light is in the
  * film's table already, so a bright wall or a white patch of a chart keeps
  * the table's colour, and the glow falls on what lies beside it. */
+/* ---- the phone's tone knobs, before the film's table -------------------- */
+static float tone_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+/* the curve as a table: linear light in, linear light out. Built once per
+ * change of a tone knob, so a row only reads it. */
+static void tone_build(struct fos_dev *d)
+{
+    const float ex = powf(2.0f, d->tone_exp / 50.0f);         /* +-100 -> +-2 stops */
+    const float con = 1.0f + d->tone_con / 100.0f * 0.7f;
+    const float hi = d->tone_hi / 100.0f, bl = d->tone_bl / 100.0f, wh = d->tone_wh / 100.0f;
+    for (int i = 0; i <= 4096; i++)
+    {
+        float v = i / 256.0f;                                /* linear, 1.0 = 4096 */
+        float g = powf(v > 0 ? v : 0, 1.0f / 2.2f);          /* a perceptual value */
+        g *= ex;
+        if (hi != 0)                                          /* highlights: the top half of the tones */
+        {
+            float s = tone_clampf((g - 0.5f) * 2.0f, 0, 1);
+            s = s * s * (3 - 2 * s);
+            g *= 1.0f + (hi > 0 ? hi * 0.35f : hi * 0.55f) * s;
+        }
+        if (bl != 0)                                          /* blacks: the darkest tones */
+        {
+            if (bl > 0) g = (g - bl * 0.25f) / (1.0f - bl * 0.25f + 1e-6f);
+            else g *= 1.0f + (-bl) * 0.5f;
+        }
+        if (wh != 0) g *= 1.0f + wh * 0.3f;                   /* whites: the top end */
+        if (con != 1.0f) g = 0.5f + (g - 0.5f) * con;         /* contrast about mid grey */
+        if (g < 0) g = 0;
+        float o = powf(g, 2.2f) * 4096.0f;
+        if (o > 65535.0f) o = 65535.0f;
+        d->tone_lut[i] = (uint16_t) (o + 0.5f);
+    }
+}
+
+void fos_dev_tone(struct fos_dev *d, int exposure, int contrast, int highlights, int blacks,
+                  int whites, int vibrance, int bw)
+{
+    if (!d) return;
+    d->tone_exp = fos_clamp(exposure, -100, 100);
+    d->tone_con = fos_clamp(contrast, -100, 100);
+    d->tone_hi = fos_clamp(highlights, -100, 100);
+    d->tone_bl = fos_clamp(blacks, -100, 100);
+    d->tone_wh = fos_clamp(whites, -100, 100);
+    d->tone_vib = fos_clamp(vibrance, -100, 100);
+    d->tone_bw = fos_clamp(bw, 0, 100);
+    d->tone_any = d->tone_exp || d->tone_con || d->tone_hi || d->tone_bl || d->tone_wh
+                  || d->tone_vib || d->tone_bw;
+    if (d->tone_any) tone_build(d);
+}
+
+/* a row of linear light through the tone knobs: the curve, then vibrance and
+ * black-and-white on the colour (the film's table comes after this) */
+static __attribute__((noinline)) void tone_row(const struct fos_dev *d, uint16_t *lin, int n)
+{
+    if (!d->tone_any) return;
+    const uint16_t *lut = d->tone_lut;
+    const int vib = d->tone_vib, bw = d->tone_bw;
+    for (int i = 0; i < n; i++, lin += 3)
+    {
+        int r = lut[lin[0] >> 4], g = lut[lin[1] >> 4], b = lut[lin[2] >> 4];
+        if (vib || bw)
+        {
+            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            int l = (871 * r + 2929 * g + 296 * b) >> 12;
+            int f = 1024;
+            if (vib > 0)
+            {
+                int sat = mx > 0 ? ((mx - mn) * 4096 / mx) : 0;    /* 0: grey, 4096: full */
+                f += vib * 10 * (1024 - (sat >> 2)) / 1024;
+            }
+            else if (vib < 0) f += vib * 8;
+            r = l + (r - l) * f / 1024;
+            g = l + (g - l) * f / 1024;
+            b = l + (b - l) * f / 1024;
+            if (bw)
+            {
+                int k = 1024 - bw * 10;
+                r = l + (r - l) * k / 1024;
+                g = l + (g - l) * k / 1024;
+                b = l + (b - l) * k / 1024;
+            }
+            r = r < 0 ? 0 : r > 65535 ? 65535 : r;
+            g = g < 0 ? 0 : g > 65535 ? 65535 : g;
+            b = b < 0 ? 0 : b > 65535 ? 65535 : b;
+        }
+        lin[0] = (uint16_t) r; lin[1] = (uint16_t) g; lin[2] = (uint16_t) b;
+    }
+}
+
 static __attribute__((noinline)) void finish_pos(const uint16_t *lin, uint16_t *pos, int n, int vy, const int16_t *vx,
                                                  const int32_t *grow, const uint8_t *gx, const uint8_t *fx, const int *hal,
                                                  int thr)
@@ -3375,6 +3471,7 @@ static __attribute__((noinline)) void stage_finish_image(struct fos_dev *d, int 
         const int32_t *g0 = d->glow + gy * GW, *g1 = g0 + GW;
         for (int j = 0; j < GW; j++) grow[j] = g0[j] * (8 - fy) + g1[j] * fy;
     }
+    tone_row(d, d->lin + 3 * (y * W + d->px0), d->pw);
     finish_pos(d->lin + 3 * (y * W + d->px0), d->pos, d->pw, 4096 - d->vig_y[y], d->vig_x,
                d->glow ? grow : 0, d->gx + d->px0, d->fx + d->px0, hal, (int) (L->hal_thr * 4096));
     finish_lut(d->pos, o + 3 * d->px0, d->pw);
@@ -3441,6 +3538,7 @@ static __attribute__((noinline)) void big_finish_image(struct fos_dev *d, int y,
     }
     for (int x = 0; x < bw; x++)
         picture_pixel(d, x, y, bw, d->bh, lin + 3 * x);
+    tone_row(d, lin, bw);
     finish_pos(lin, cam, bw, 4096 - d->bvig_y[y], d->bvig_x, d->glow ? grow : 0, d->bgx, d->bfx, hal,
                (int) (L->hal_thr * 4096));
     finish_lut(cam, rgb, bw);
@@ -3523,6 +3621,7 @@ static __attribute__((noinline)) void stage_finish(struct fos_dev *d, int y)
     uint8_t *o = d->rgb + 3 * y * W;
     memset(o, 0, 3 * px0);
     memset(o + 3 * (px0 + pw), 0, 3 * (W - px0 - pw));
+    tone_row(d, d->lin + 3 * (y * W + px0), pw);
     finish_pos(d->lin + 3 * (y * W + px0), d->pos, pw, 4096 - d->vig_y[y], d->vig_x,
                d->glow ? grow : 0, d->gx + px0, d->fx + px0, hal, (int) (L->hal_thr * 4096));
     finish_lut(d->pos, o + 3 * px0, pw);
@@ -3742,6 +3841,7 @@ static __attribute__((noinline)) void big_finish(struct fos_dev *d, int y, uint8
     else { a = d->bne_r[y]; b = d->bno_r[y]; ra = d->bne_c; rb = d->bno_c; }
     expose_cam(d, t32, cam, bw, a, b, ra, rb);
     expose_lin(d, cam, lin, bw, 0, 0);
+    tone_row(d, lin, bw);
     int hal[3];
     for (int c = 0; c < 3; c++) hal[c] = d->glow ? (int) (L->halation * L->hal_tint[c] * 256) : 0;
     int32_t grow[GW];

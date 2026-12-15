@@ -2,6 +2,7 @@ package app.mfilm.darkroom;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -23,6 +24,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -35,13 +37,17 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -49,10 +55,14 @@ import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.IntConsumer;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * M-Film Darkroom: develops the CR2s a Magic Lantern M-Film camera shot, on
@@ -64,6 +74,7 @@ public class MainActivity extends Activity {
     private static final int PICK_RAWS = 42;
     private static final int PICK_ROLL_FOLDER = 43;
     private static final int ROLL_FRAMES = 44;
+    private static final int PICK_GALLERY = 45;
 
     /* what a roll's folder is called under Pictures/M-Film, and what it records */
     private static final String MANIFEST = "manifest.csv";
@@ -91,10 +102,23 @@ public class MainActivity extends Activity {
     private Switch stampSwitch, losslessSwitch;
     private ProgressBar progressBar;
     private Button pickButton, developButton, galleryButton, rollButton, shareButton;
-    private LinearLayout adjust;
+    private Button pickGalleryButton, stopButton, updateButton;
+    private LinearLayout adjust, frameStrip;
     private HistogramView histogram;
     private SeekBar shadowsBar, amountBar, rangeBar, spreadBar, warmthBar, grainBar, sharpenBar, qualityBar;
+    private SeekBar exposureBar, contrastBar, highlightsBar, blacksBar, whitesBar, vibranceBar, bwBar;
     private Spinner styleSpinner;
+
+    /* the strip under the preview: one small copy of every picked frame */
+    private final java.util.HashMap<String, Bitmap> thumbCache = new java.util.HashMap<>();
+    private final ExecutorService thumbsExec = Executors.newSingleThreadExecutor();
+    private int stripSeq;
+
+    /* the batch in flight: STOP, or a duplicate's Cancel all, sets this */
+    private volatile boolean cancelled;
+
+    /* an update found on GitHub: its version and its APK */
+    private String latestVersion, latestApkUrl;
 
     /* the print as the knobs leave it, and the same print without them, held side by side */
     private Bitmap previewBitmap, plainBitmap;
@@ -124,6 +148,8 @@ public class MainActivity extends Activity {
 
     /* the darkroom's knobs, as the phone's sliders leave them */
     private int shadows;
+    /* the picture's own tone, applied before the film: all 0 is the frame as it is */
+    private int exposure, contrast, highlights, blacks, whites, vibrance, bw;
     private int bloomStyle;
     private int bloomAmount = 50;
     private int bloomRange = 50;
@@ -133,6 +159,16 @@ public class MainActivity extends Activity {
     private int sharpen;                     // 0..100, the print sharpened after it is developed
     private int quality = 92;                // the JPEG's: 40..100
     private boolean lossless;                // a PNG instead: nothing of a JPEG's on the grain
+
+    /* what to do with a print that is already exported (the dialog in a batch) */
+    private enum Dup { REPLACE, SKIP, KEEP, CANCEL }
+    private Dup dupAll;                      // set by "do this to all"
+
+    private static final class DupAnswer {
+        final Dup choice;
+        final boolean all;
+        DupAnswer(Dup c, boolean a) { choice = c; all = a; }
+    }
 
     /* which of the picked frames the preview shows */
     private int previewIndex;
@@ -155,6 +191,13 @@ public class MainActivity extends Activity {
 
         prefs = getSharedPreferences("darkroom", MODE_PRIVATE);
         shadows = prefs.getInt("shadows", 0);
+        exposure = prefs.getInt("exposure", 0);
+        contrast = prefs.getInt("contrast", 0);
+        highlights = prefs.getInt("highlights", 0);
+        blacks = prefs.getInt("blacks", 0);
+        whites = prefs.getInt("whites", 0);
+        vibrance = prefs.getInt("vibrance", 0);
+        bw = prefs.getInt("bw", 0);
         bloomStyle = prefs.getInt("style", 0);
         bloomAmount = prefs.getInt("amount", 50);
         bloomRange = prefs.getInt("range", 50);
@@ -185,6 +228,10 @@ public class MainActivity extends Activity {
         galleryButton = findViewById(R.id.gallery);
         rollButton = findViewById(R.id.roll);
         shareButton = findViewById(R.id.share);
+        pickGalleryButton = findViewById(R.id.pickGallery);
+        stopButton = findViewById(R.id.stop);
+        updateButton = findViewById(R.id.update);
+        frameStrip = findViewById(R.id.frameStrip);
         previewImage = findViewById(R.id.preview);
         previewNote = findViewById(R.id.previewNote);
         filmBrandView = findViewById(R.id.filmBrand);
@@ -241,10 +288,8 @@ public class MainActivity extends Activity {
                     compare(true);
                     return true;
                 case MotionEvent.ACTION_UP:
-                    boolean tap = System.currentTimeMillis() - pressedAt < 250;
                     compare(false);
                     v.setPressed(false);
-                    if (tap) nextPreview();
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     compare(false);
@@ -255,6 +300,15 @@ public class MainActivity extends Activity {
             }
         });
         pickButton.setOnClickListener(v -> pickRaws());
+        pickGalleryButton.setOnClickListener(v -> pickGallery());
+        stopButton.setOnClickListener(v -> {
+            if (!busy) return;
+            cancelled = true;
+            MfilmNative.stop();
+            stopButton.setEnabled(false);
+            statusView.setText(getString(R.string.stopping));
+        });
+        updateButton.setOnClickListener(v -> downloadUpdate());
         rollButton.setOnClickListener(v -> pickRollFolder());
         developButton.setOnClickListener(v -> developAll());
         galleryButton.setOnClickListener(v -> openGallery());
@@ -270,7 +324,9 @@ public class MainActivity extends Activity {
         updateFiles();
 
         setBusy(true);
+        sweepCache();
         new Thread(this::prepareEngine).start();
+        checkForUpdate();
     }
 
     @Override
@@ -539,6 +595,9 @@ public class MainActivity extends Activity {
                 .putInt("amount", bloomAmount).putInt("range", bloomRange)
                 .putInt("spread", bloomSpread).putInt("warmth", bloomWarmth)
                 .putInt("grain", grain).putInt("sharpen", sharpen)
+                .putInt("exposure", exposure).putInt("contrast", contrast)
+                .putInt("highlights", highlights).putInt("blacks", blacks)
+                .putInt("whites", whites).putInt("vibrance", vibrance).putInt("bw", bw)
                 .putInt("quality", quality).apply();
     }
 
@@ -577,6 +636,7 @@ public class MainActivity extends Activity {
      */
     private void refreshPreview() {
         final int seq = previewSeq.incrementAndGet();
+        updateStrip();
         if (picked.isEmpty() || filmIndex < 0) {
             previewImage.setImageDrawable(null);
             previewNote.setText(getString(R.string.preview_empty));
@@ -608,8 +668,10 @@ public class MainActivity extends Activity {
             try {
                 int r;
                 if (!key.equals(previewFileKey) || !work.isFile()) {
+                    cleanDirExcept(dir, work.getName());   // the last frame's copy, not kept
                     copy(src, work);          // once a frame: the decode is kept after this
                     previewFileKey = key;
+                    plainOf = null;
                 }
                 if (PictureLoader.isCr2(name)) {
                     r = MfilmNative.previewOpen(work.getAbsolutePath(), film, when(lastModified(src)), key);
@@ -652,7 +714,9 @@ public class MainActivity extends Activity {
     /** the kept frame with the knobs on screen: seconds of work, not a RAW read */
     private int renderKept(int film, boolean stamp, File jpeg) {
         return MfilmNative.previewRender(film, shadows, bloomStyle, bloomAmount, bloomRange,
-                bloomSpread, bloomWarmth, grain, stamp ? 1 : 0, jpeg.getAbsolutePath());
+                bloomSpread, bloomWarmth, grain,
+                exposure, contrast, highlights, blacks, whites, vibrance, bw,
+                stamp ? 1 : 0, jpeg.getAbsolutePath());
     }
 
     /** a picture's preview: its pixels go to the engine once, which keeps them */
@@ -678,7 +742,8 @@ public class MainActivity extends Activity {
         File out = new File(dir, "plain.jpg");
         String tag = key + "|" + film + "|" + (stamp ? 1 : 0);
         if (!tag.equals(plainOf) || !out.isFile()) {
-            if (MfilmNative.previewRender(film, 0, 0, 50, 50, 50, 0, 100, stamp ? 1 : 0,
+            if (MfilmNative.previewRender(film, 0, 0, 50, 50, 50, 0, 100,
+                    0, 0, 0, 0, 0, 0, 0, stamp ? 1 : 0,
                     out.getAbsolutePath()) != 0) {
                 return null;
             }
@@ -896,7 +961,9 @@ public class MainActivity extends Activity {
             if (PictureLoader.isCr2(name)) {
                 return MfilmNative.develop(work.getAbsolutePath(), jpeg.getAbsolutePath(), film, size,
                         stamp ? 1 : 0, shadows, bloomStyle, bloomAmount, bloomRange, bloomSpread,
-                        bloomWarmth, grain, quality, png ? 1 : 0, when, progress);
+                        bloomWarmth, grain,
+                        exposure, contrast, highlights, blacks, whites, vibrance, bw,
+                        quality, png ? 1 : 0, when, progress);
             }
             Bitmap b = PictureLoader.load(work, name);
             int w = b.getWidth(), h = b.getHeight();
@@ -905,7 +972,9 @@ public class MainActivity extends Activity {
             b.recycle();
             return MfilmNative.developImage(px, w, h, jpeg.getAbsolutePath(), film, size,
                     stamp ? 1 : 0, shadows, bloomStyle, bloomAmount, bloomRange, bloomSpread,
-                    bloomWarmth, grain, quality, png ? 1 : 0, when, progress);
+                    bloomWarmth, grain,
+                    exposure, contrast, highlights, blacks, whites, vibrance, bw,
+                    quality, png ? 1 : 0, when, progress);
         } finally {
             work.delete();
         }
@@ -919,6 +988,7 @@ public class MainActivity extends Activity {
      * engine with every preview and every DEVELOP.
      */
     private void buildAdjustments() {
+        buildTone();
         buildFrame();
         buildPresets();
         shadowsBar = addSlider(getString(R.string.shadow), 0, 100, shadows, v -> shadows = v);
@@ -936,6 +1006,29 @@ public class MainActivity extends Activity {
         rangeBar = addSlider(getString(R.string.bloom_range), 0, 100, bloomRange, v -> bloomRange = v);
         spreadBar = addSlider(getString(R.string.bloom_spread), 0, 100, bloomSpread, v -> bloomSpread = v);
         warmthBar = addSlider(getString(R.string.bloom_warmth), -100, 100, bloomWarmth, v -> bloomWarmth = v);
+    }
+
+    /**
+     * The picture's own tone, before the film: exposure, contrast, highlights,
+     * blacks, whites, vibrance and black-and-white. They reach the frame
+     * before the film's colour table, so the film sees the picture as asked.
+     */
+    private void buildTone() {
+        TextView title = new TextView(this);
+        title.setText(getString(R.string.tone_title));
+        title.setTextSize(11);
+        title.setLetterSpacing(0.16f);
+        title.setTextColor(0xFFDDBB90);
+        title.setPadding(0, (int) dp(12), 0, 0);
+        adjust.addView(title);
+
+        exposureBar = addSlider(getString(R.string.tone_exposure), -100, 100, exposure, v -> exposure = v);
+        contrastBar = addSlider(getString(R.string.tone_contrast), -100, 100, contrast, v -> contrast = v);
+        highlightsBar = addSlider(getString(R.string.tone_highlights), -100, 100, highlights, v -> highlights = v);
+        blacksBar = addSlider(getString(R.string.tone_blacks), -100, 100, blacks, v -> blacks = v);
+        whitesBar = addSlider(getString(R.string.tone_whites), -100, 100, whites, v -> whites = v);
+        vibranceBar = addSlider(getString(R.string.tone_vibrance), -100, 100, vibrance, v -> vibrance = v);
+        bwBar = addSlider(getString(R.string.tone_bw), 0, 100, bw, v -> bw = v);
     }
 
     /** one slider: its value shown beside its name, and the preview again once the finger is lifted */
@@ -1019,13 +1112,15 @@ public class MainActivity extends Activity {
         String name = "", film = "";
         int shadows, style, amount = 50, range = 50, spread = 50, warmth;
         int grain = 100, sharpen;
+        int exposure, contrast, highlights, blacks, whites, vibrance, bw;
         int size = 1;
         boolean stamp;
 
         String line() {
             return name + '\t' + film + '\t' + shadows + '\t' + style + '\t' + amount + '\t'
                     + range + '\t' + spread + '\t' + warmth + '\t' + size + '\t' + (stamp ? 1 : 0)
-                    + '\t' + grain + '\t' + sharpen;
+                    + '\t' + grain + '\t' + sharpen + '\t' + exposure + '\t' + contrast + '\t'
+                    + highlights + '\t' + blacks + '\t' + whites + '\t' + vibrance + '\t' + bw;
         }
 
         static Preset parse(String line) {
@@ -1047,6 +1142,16 @@ public class MainActivity extends Activity {
                 if (p.length >= 12) {
                     s.grain = Integer.parseInt(p[10]);
                     s.sharpen = Integer.parseInt(p[11]);
+                }
+                /* 1.2.12's tone knobs: a name kept before them is the frame as it is */
+                if (p.length >= 19) {
+                    s.exposure = Integer.parseInt(p[12]);
+                    s.contrast = Integer.parseInt(p[13]);
+                    s.highlights = Integer.parseInt(p[14]);
+                    s.blacks = Integer.parseInt(p[15]);
+                    s.whites = Integer.parseInt(p[16]);
+                    s.vibrance = Integer.parseInt(p[17]);
+                    s.bw = Integer.parseInt(p[18]);
                 }
             } catch (NumberFormatException e) {
                 return null;
@@ -1167,6 +1272,13 @@ public class MainActivity extends Activity {
         p.warmth = bloomWarmth;
         p.grain = grain;
         p.sharpen = sharpen;
+        p.exposure = exposure;
+        p.contrast = contrast;
+        p.highlights = highlights;
+        p.blacks = blacks;
+        p.whites = whites;
+        p.vibrance = vibrance;
+        p.bw = bw;
         p.size = sizeSpinner.getSelectedItemPosition();
         p.stamp = stampSwitch.isChecked();
         for (int i = presets.size() - 1; i >= 0; i--) {
@@ -1202,6 +1314,13 @@ public class MainActivity extends Activity {
                 buildShelf();
             }
             shadowsBar.setProgress(clamp(p.shadows, 0, 100));
+            exposureBar.setProgress(clamp(p.exposure, -100, 100) + 100);
+            contrastBar.setProgress(clamp(p.contrast, -100, 100) + 100);
+            highlightsBar.setProgress(clamp(p.highlights, -100, 100) + 100);
+            blacksBar.setProgress(clamp(p.blacks, -100, 100) + 100);
+            whitesBar.setProgress(clamp(p.whites, -100, 100) + 100);
+            vibranceBar.setProgress(clamp(p.vibrance, -100, 100) + 100);
+            bwBar.setProgress(clamp(p.bw, 0, 100));
             amountBar.setProgress(clamp(p.amount, 0, 100));
             rangeBar.setProgress(clamp(p.range, 0, 100));
             spreadBar.setProgress(clamp(p.spread, 0, 100));
@@ -1256,6 +1375,35 @@ public class MainActivity extends Activity {
         startActivityForResult(i, PICK_RAWS);
     }
 
+    /**
+     * The phone's gallery (Photos, Gallery). The file picker the RAW button
+     * opens never lists them, because a gallery app is not a file provider:
+     * this is the system photo picker (Android 13+), or the image chooser on
+     * older phones.
+     */
+    private void pickGallery() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                Intent i = new Intent(MediaStore.ACTION_PICK_IMAGES);
+                i.setType("image/*");
+                i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit());
+                startActivityForResult(i, PICK_GALLERY);
+                return;
+            }
+        } catch (Exception ignored) {
+            // fall through to the chooser
+        }
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("image/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(Intent.createChooser(i, getString(R.string.pick_gallery)), PICK_GALLERY);
+        } catch (Exception e) {
+            toast(getString(R.string.no_gallery));
+        }
+    }
+
     /** The folder holding ROLL_NNN.TXT; the roll screen finds the frames in it. */
     private void pickRollFolder() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -1271,8 +1419,9 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null) return;
 
-        if (requestCode == PICK_RAWS) {
+        if (requestCode == PICK_RAWS || requestCode == PICK_GALLERY) {
             picked.clear();
+            thumbCache.clear();
             previewIndex = 0;
             rollFolder = null;                 // frames picked one by one are no roll
             if (data.getClipData() != null) {
@@ -1367,8 +1516,12 @@ public class MainActivity extends Activity {
         final String folder = rollFolder;
 
         previewSeq.incrementAndGet();     // a preview in flight must not fight for the frame
+        cancelled = false;
+        dupAll = null;
         keepAwake(getString(R.string.keep_awake_start, raws.size()), true);
         setBusy(true);
+        stopButton.setVisibility(View.VISIBLE);
+        stopButton.setEnabled(true);
         progressBar.setProgress(0);
         log(getString(R.string.developing, raws.size(), films[film].label()));
 
@@ -1383,10 +1536,12 @@ public class MainActivity extends Activity {
                 });
                 return;
             }
-            int ok = 0, failed = 0;
+            cleanDirExcept(work, "");
+            int ok = 0, failed = 0, skipped = 0;
             final List<String[]> rows = new ArrayList<>();      // what the manifest records
             final long t0 = System.currentTimeMillis();
             for (int i = 0; i < raws.size(); i++) {
+                if (cancelled) break;
                 final int n = i + 1;
                 Uri uri = raws.get(i);
                 String name = displayName(uri);
@@ -1399,6 +1554,10 @@ public class MainActivity extends Activity {
                     long s0 = System.currentTimeMillis();
                     int r = developOne(uri, work, jpeg, film, size, stamp, q, png, when,
                             p -> runOnUiThread(() -> progressBar.setProgress(p / 10)));
+                    if (cancelled) {
+                        jpeg.delete();
+                        break;
+                    }
                     if (r != 0) {
                         failed++;
                         final String err = MfilmNative.lastError();
@@ -1410,9 +1569,45 @@ public class MainActivity extends Activity {
                     if (Geometry.isSet(turn, shape, zoom)) Geometry.rewrite(jpeg, turn, shape, zoom, png);
                     /* the print sharpened last, on the window it came out at */
                     if (sharpen > 0) Finish.rewrite(jpeg, sharpen, png);
+                    /* a print already exported: ask what to do with it */
+                    String ext = png ? ".png" : ".jpg";
+                    String fileName = "MFILM_" + stampFile(when) + "_" + filmKey + "_" + base + ext;
+                    String relative = Environment.DIRECTORY_PICTURES + "/M-Film"
+                            + (folder == null ? "" : "/" + folder);
+                    Uri collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri existing = findFile(getContentResolver(), collection, relative, fileName);
+                    Uri replaceUri = null;
+                    String saveName = fileName;
+                    if (existing != null) {
+                        DupAnswer ans = dupAll != null ? new DupAnswer(dupAll, true)
+                                : askDuplicate(fileName, relative);
+                        if (ans.all) dupAll = ans.choice;
+                        if (ans.choice == Dup.CANCEL) {
+                            cancelled = true;
+                            jpeg.delete();
+                            ui(() -> log(getString(R.string.stopped_by_user)));
+                            break;
+                        } else if (ans.choice == Dup.SKIP) {
+                            skipped++;
+                            jpeg.delete();
+                            final String sn = name;
+                            ui(() -> log("\u2013 " + sn + ": " + getString(R.string.dup_skipped)));
+                            continue;
+                        } else if (ans.choice == Dup.REPLACE) {
+                            replaceUri = existing;
+                        } else if (ans.choice == Dup.KEEP) {
+                            for (int k = 1; ; k++) {
+                                String alt = "MFILM_" + stampFile(when) + "_" + filmKey + "_"
+                                        + base + "(" + k + ")" + ext;
+                                if (findFile(getContentResolver(), collection, relative, alt) == null) {
+                                    saveName = alt;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     long ms = System.currentTimeMillis() - s0;
-                    String out = save(jpeg, "MFILM_" + stampFile(when) + "_" + filmKey + "_" + base
-                                    + (png ? ".png" : ".jpg"), folder, png ? "image/png" : "image/jpeg");
+                    String out = save(jpeg, saveName, folder, png ? "image/png" : "image/jpeg", replaceUri);
                     jpeg.delete();
                     ok++;
                     rows.add(new String[]{name, out, filmKey, String.valueOf(shadows),
@@ -1435,6 +1630,7 @@ public class MainActivity extends Activity {
                     ui(() -> log("\u2717 " + name + ": " + err));
                 }
             }
+            cleanDirExcept(work, "");
             if (folder != null && !rows.isEmpty()) {
                 try {
                     appendManifest(folder, rows);
@@ -1446,12 +1642,15 @@ public class MainActivity extends Activity {
                 }
             }
             keepAwake(null, false);
-            final int okf = ok, bad = failed;
+            final int okf = ok, bad = failed, skp = skipped;
+            final boolean wasStopped = cancelled;
             final long total = System.currentTimeMillis() - t0;
             ui(() -> {
                 progressBar.setProgress(100);
-                statusView.setText(getString(R.string.done, okf, bad));
-                log(getString(R.string.done, okf, bad) + " " + getString(R.string.took, total / 1000.0));
+                final String summary = getString(R.string.done_counts, okf, skp, bad);
+                statusView.setText(summary);
+                log((wasStopped ? getString(R.string.stopped_line) + " " : "") + summary + " "
+                        + getString(R.string.took, total / 1000.0));
                 setBusy(false);
                 if (okf > 0) {
                     galleryButton.setVisibility(View.VISIBLE);
@@ -1496,30 +1695,45 @@ public class MainActivity extends Activity {
      * Copies the developed JPEG into Pictures/M-Film -- or into the roll's own
      * folder under it -- and returns where it went.
      */
-    private String save(File jpeg, String name, String folder, String mime) throws IOException {
+    private String save(File jpeg, String name, String folder, String mime, Uri replaceUri) throws IOException {
         String relative = Environment.DIRECTORY_PICTURES + "/M-Film"
                 + (folder == null ? "" : "/" + folder);
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-        v.put(MediaStore.Images.Media.MIME_TYPE, mime);
-        v.put(MediaStore.Images.Media.RELATIVE_PATH, relative);
-        v.put(MediaStore.Images.Media.IS_PENDING, 1);
         ContentResolver cr = getContentResolver();
-        Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-        if (uri == null) throw new IOException("MediaStore refused " + name);
-        try (InputStream in = new FileInputStream(jpeg);
-             OutputStream out = cr.openOutputStream(uri)) {
-            if (out == null) throw new IOException("can't write " + name);
-            byte[] buf = new byte[1 << 16];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        } catch (IOException e) {
-            cr.delete(uri, null, null);
-            throw e;
+        Uri uri = replaceUri;
+        if (uri != null) {
+            /* REPLACE: the exported print's own entry takes the new bytes */
+            try (InputStream in = new FileInputStream(jpeg);
+                 OutputStream out = cr.openOutputStream(uri, "wt")) {
+                if (out == null) throw new IOException("can't write " + name);
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
+        } else {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            v.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            v.put(MediaStore.Images.Media.RELATIVE_PATH, relative);
+            v.put(MediaStore.Images.Media.IS_PENDING, 1);
+            uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+            if (uri == null) throw new IOException("MediaStore refused " + name);
+            try (InputStream in = new FileInputStream(jpeg);
+                 OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new IOException("can't write " + name);
+                byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            } catch (IOException e) {
+                cr.delete(uri, null, null);
+                throw e;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            cr.update(uri, done, null, null);
         }
-        ContentValues done = new ContentValues();
-        done.put(MediaStore.Images.Media.IS_PENDING, 0);
-        cr.update(uri, done, null, null);
         lastPrint = uri;                  // what SHARE THE PRINT hands on
         lastPrintName = name;
         return relative + "/" + name;
@@ -1704,6 +1918,8 @@ public class MainActivity extends Activity {
         stampSwitch.setEnabled(!on);
         losslessSwitch.setEnabled(!on);
         if (qualityBar != null) qualityBar.setEnabled(!on);
+        if (pickGalleryButton != null) pickGalleryButton.setEnabled(!on);
+        if (stopButton != null) stopButton.setVisibility(View.GONE);
         progressBar.setVisibility(on ? View.VISIBLE : View.GONE);
         if (on) progressBar.setProgress(0);
     }
@@ -1735,5 +1951,313 @@ public class MainActivity extends Activity {
                 .setMessage(sb.toString())
                 .setPositiveButton(android.R.string.ok, null)
                 .show();
+    }
+
+    /* ----------------------------------------------------------- the strip */
+
+    /** the strip under the preview: every picked frame, the one shown ringed */
+    private void updateStrip() {
+        if (frameStrip == null) return;
+        final int seq = ++stripSeq;
+        frameStrip.removeAllViews();
+        if (picked.isEmpty()) return;
+        final int at = Math.floorMod(previewIndex, picked.size());
+        for (int i = 0; i < picked.size(); i++) {
+            final int idx = i;
+            final Uri u = picked.get(i);
+            final String key = u.toString();
+            ImageView iv = new ImageView(this);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams((int) dp(62), (int) dp(46));
+            lp.rightMargin = (int) dp(6);
+            iv.setLayoutParams(lp);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(6));
+            bg.setColor(0xFF2A1A16);
+            bg.setStroke(Math.max(1, (int) dp(2)), idx == at ? 0xFFE0A33E : 0x33DDBB90);
+            iv.setBackground(bg);
+            Bitmap cached = thumbCache.get(key);
+            if (cached != null && !cached.isRecycled()) iv.setImageBitmap(cached);
+            iv.setOnClickListener(v -> {
+                if (idx >= picked.size()) return;
+                previewIndex = idx;
+                refreshPreview();
+            });
+            frameStrip.addView(iv);
+            if (cached == null) loadThumb(seq, idx, u, key, iv);
+        }
+    }
+
+    /** a small copy of one picked frame, made off the UI thread and kept in memory */
+    private void loadThumb(int seq, int idx, Uri u, String key, ImageView iv) {
+        thumbsExec.execute(() -> {
+            Bitmap b = null;
+            File tmp = null;
+            try {
+                File dir = new File(getCacheDir(), "thumbs");
+                if (!dir.isDirectory() && !dir.mkdirs()) return;
+                tmp = new File(dir, "t" + idx + ".tmp");
+                copy(u, tmp);
+                if (seq != stripSeq) return;
+                b = PictureLoader.thumb(tmp, displayName(u), (int) dp(46));
+            } catch (Exception ignored) {
+                b = null;
+            } finally {
+                if (tmp != null) tmp.delete();
+            }
+            final Bitmap got = b;
+            if (got == null) return;
+            ui(() -> {
+                thumbCache.put(key, got);
+                if (seq == stripSeq) iv.setImageBitmap(got);
+            });
+        });
+    }
+
+    /* ----------------------------------------------------------- the cache */
+
+    private static void cleanDirExcept(File dir, String keep) {
+        File[] fs = dir.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            if (keep != null && !keep.isEmpty() && f.getName().equals(keep)) continue;
+            deleteTree(f);
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f.isDirectory()) {
+            File[] fs = f.listFiles();
+            if (fs != null) for (File c : fs) deleteTree(c);
+        }
+        f.delete();
+    }
+
+    /**
+     * Every working file is a copy: the RAW copied for a preview, the print
+     * JPEG between the engine and MediaStore. A launch starts with an empty
+     * cache, and a frame's copy is dropped when the next frame takes its place.
+     */
+    private void sweepCache() {
+        cleanDirExcept(getCacheDir(), "");
+        thumbCache.clear();
+    }
+
+    /* ------------------------------------------------------- the duplicate */
+
+    /**
+     * A print with this name is already exported: ask, on the UI thread, and
+     * hold the batch until the answer comes. A "do this to all" tick is the
+     * batch's answer from then on.
+     */
+    private DupAnswer askDuplicate(String name, String where) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<DupAnswer> out = new AtomicReference<>();
+        ui(() -> {
+            final CheckBox all = new CheckBox(this);
+            all.setText(getString(R.string.dup_all));
+            all.setTextColor(0xFFF1DFC0);
+            all.setPadding((int) dp(8), (int) dp(8), (int) dp(8), (int) dp(4));
+
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding((int) dp(20), (int) dp(4), (int) dp(20), (int) dp(8));
+            box.addView(all);
+
+            final AlertDialog[] holder = new AlertDialog[1];
+            String[] labels = { getString(R.string.dup_replace), getString(R.string.dup_keep),
+                    getString(R.string.dup_skip), getString(R.string.dup_cancel_all) };
+            Dup[] choices = { Dup.REPLACE, Dup.KEEP, Dup.SKIP, Dup.CANCEL };
+            for (int i = 0; i < labels.length; i++) {
+                final Dup choice = choices[i];
+                Button b = new Button(this);
+                b.setText(labels[i]);
+                b.setAllCaps(false);
+                b.setTextSize(15);
+                if (i == 3) styleGhost(b); else stylePrimary(b);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                lp.topMargin = (int) dp(6);
+                b.setLayoutParams(lp);
+                b.setOnClickListener(v -> {
+                    out.set(new DupAnswer(choice, all.isChecked()));
+                    if (holder[0] != null) holder[0].dismiss();
+                    latch.countDown();
+                });
+                box.addView(b);
+            }
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.dup_title))
+                    .setMessage(getString(R.string.dup_message, name, where))
+                    .setView(box)
+                    .setCancelable(false)
+                    .create();
+            dlg.setCanceledOnTouchOutside(false);
+            holder[0] = dlg;
+            dlg.show();
+        });
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        DupAnswer a = out.get();
+        return a != null ? a : new DupAnswer(Dup.CANCEL, false);
+    }
+
+    private void stylePrimary(Button b) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(0xFFE0A33E);
+        b.setBackground(bg);
+        b.setTextColor(0xFF120B0A);
+        b.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
+    }
+
+    private void styleGhost(Button b) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(10));
+        bg.setColor(0x00000000);
+        bg.setStroke(Math.max(1, (int) dp(1)), 0x99DDBB90);
+        b.setBackground(bg);
+        b.setTextColor(0xFFF1DFC0);
+        b.setPadding((int) dp(12), (int) dp(10), (int) dp(12), (int) dp(10));
+    }
+
+    /* ------------------------------------------------------ in-app update */
+
+    /** GitHub's latest release: a small button at the foot of the page says when there is one */
+    private void checkForUpdate() {
+        final String current = appVersion();
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                URL u = new URL("https://api.github.com/repos/IamShika/mfilm-darkroom-android/releases/latest");
+                c = (HttpURLConnection) u.openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setRequestProperty("User-Agent", "M-Film-Darkroom");
+                if (c.getResponseCode() != 200) return;
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(
+                        new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                }
+                JSONObject j = new JSONObject(sb.toString());
+                String tag = j.optString("tag_name", "");
+                if (!tag.startsWith("android-v")) return;
+                final String ver = tag.substring("android-v".length());
+                if (compareVersion(ver, current) <= 0) return;
+                String url = null;
+                JSONArray assets = j.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.getJSONObject(i);
+                        if ("M-Film-Darkroom.apk".equals(a.optString("name"))) {
+                            url = a.optString("browser_download_url");
+                            break;
+                        }
+                    }
+                }
+                if (url == null || url.isEmpty()) return;
+                final String apk = url;
+                ui(() -> {
+                    latestVersion = ver;
+                    latestApkUrl = apk;
+                    updateButton.setText(getString(R.string.update_available, ver));
+                    updateButton.setVisibility(View.VISIBLE);
+                });
+            } catch (Exception ignored) {
+                // no network, or no releases yet: the app works as it is
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }).start();
+    }
+
+    private String appVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static int compareVersion(String a, String b) {
+        String[] pa = a.split("[.]"), pb = b.split("[.]");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int x = i < pa.length ? parseIntSafe(pa[i]) : 0;
+            int y = i < pb.length ? parseIntSafe(pb[i]) : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
+    private static int parseIntSafe(String s) {
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return 0; }
+    }
+
+    /** the update APK from the release: the system downloader fetches it, then the installer takes it */
+    private void downloadUpdate() {
+        if (latestApkUrl == null) return;
+        try {
+            DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(latestApkUrl));
+            req.setTitle("M-Film Darkroom " + latestVersion);
+            req.setDescription(getString(R.string.update_downloading));
+            req.setMimeType("application/vnd.android.package-archive");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS,
+                    "M-Film-Darkroom-" + latestVersion + ".apk");
+            final long id = dm.enqueue(req);
+            updateButton.setEnabled(false);
+            updateButton.setText(getString(R.string.update_downloading));
+            new Thread(() -> {
+                Uri apk = null;
+                boolean failed = false;
+                while (true) {
+                    try (Cursor c = dm.query(new DownloadManager.Query().setFilterById(id))) {
+                        if (c != null && c.moveToFirst()) {
+                            int st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                            if (st == DownloadManager.STATUS_SUCCESSFUL) {
+                                apk = dm.getUriForDownloadedFile(id);
+                                break;
+                            }
+                            if (st == DownloadManager.STATUS_FAILED) { failed = true; break; }
+                        }
+                    }
+                    try { Thread.sleep(700); } catch (InterruptedException e) { break; }
+                }
+                final Uri got = apk;
+                final boolean bad = failed;
+                ui(() -> {
+                    updateButton.setEnabled(true);
+                    if (got == null) {
+                        updateButton.setText(bad ? getString(R.string.update_failed)
+                                : getString(R.string.update_available, latestVersion));
+                        return;
+                    }
+                    installApk(got);
+                });
+            }).start();
+        } catch (Exception e) {
+            toast(getString(R.string.update_failed));
+        }
+    }
+
+    private void installApk(Uri apk) {
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(apk, "application/vnd.android.package-archive");
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+            updateButton.setText(R.string.update_installing);
+        } catch (Exception e) {
+            toast(getString(R.string.update_install_failed));
+        }
     }
 }
