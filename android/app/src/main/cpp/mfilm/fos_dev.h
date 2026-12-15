@@ -178,6 +178,10 @@ void fos_dev_grain(struct fos_dev *d, int percent);
  * (bw 0..100). All 0 leaves the frame as it is. */
 void fos_dev_tone(struct fos_dev *d, int exposure, int contrast, int highlights, int blacks,
                   int whites, int vibrance, int bw);
+/* 1: the film's look on (the default); 0: the film taken off for the
+ * preview -- the frame's own colours with the tone knobs, no film table,
+ * glow or grain */
+void fos_dev_film(struct fos_dev *d, int on);
 /* work for about budget_ms; returns progress 0..1000, 1000 when the print
  * is written, or < 0 when the frame can't be developed */
 int fos_dev_step(struct fos_dev *d, int budget_ms);

@@ -38,6 +38,7 @@ final class MfilmNative {
      * @param spread  0..100: how far it reaches
      * @param warmth  -100..100: its tint, blue to amber
      * @param grain   0..200: the stock's grain on the print, 100 is its own
+     * @param noFilm  1 to take the film's look off (preview only): the frame's own colours
      * @param quality the JPEG's quality, 1..100 (no effect on a PNG)
      * @param png     1 to write a lossless PNG at outPath instead of a JPEG
      * @param when    "2026-10-22 17:45" for the EXIF, or ""
@@ -47,7 +48,7 @@ final class MfilmNative {
                               int shadows, int style, int amount, int range, int spread, int warmth,
                               int grain, int exposure, int contrast, int highlights,
                               int blacks, int whites, int vibrance, int bw,
-                              int quality, int png, String when, Progress progress);
+                              int noFilm, int quality, int png, String when, Progress progress);
 
     /**
      * Develop a picture that is not a CR2 -- an image, or the preview a RAW of
@@ -59,7 +60,7 @@ final class MfilmNative {
                                    int spread, int warmth, int grain,
                                    int exposure, int contrast, int highlights,
                                    int blacks, int whites, int vibrance, int bw,
-                                   int quality, int png, String when, Progress progress);
+                                   int noFilm, int quality, int png, String when, Progress progress);
 
     /**
      * Keep a CR2 decoded for the next previews, keyed by key (the app's own
@@ -76,7 +77,7 @@ final class MfilmNative {
     static native int previewCached(String key);
 
     /** Draw the kept frame with the knobs on screen, into jpeg. 0 when written. */
-    static native int previewRender(int film, int shadows, int style, int amount, int range,
+    static native int previewRender(int film, int filmOn, int shadows, int style, int amount, int range,
                                     int spread, int warmth, int grain,
                                     int exposure, int contrast, int highlights,
                                     int blacks, int whites, int vibrance, int bw,

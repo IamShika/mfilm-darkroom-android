@@ -29,8 +29,8 @@ android {
         applicationId = "app.mfilm.darkroom"
         minSdk = 29                 // MediaStore needs no storage permission from Android 10
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.2.12"
+        versionCode = 16
+        versionName = "1.2.13"
 
         externalNativeBuild {
             cmake {

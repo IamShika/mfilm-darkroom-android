@@ -12,7 +12,7 @@ print sizes, with no computer in the way.
 [![Download the APK](https://img.shields.io/badge/download-APK-eca834?style=for-the-badge&logo=android&logoColor=white)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 
 [![License GPL-2.0](https://img.shields.io/badge/license-GPL--2.0-3b352f)](LICENSE)
-[![Latest release](https://img.shields.io/badge/latest-1.2.12-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
+[![Latest release](https://img.shields.io/badge/latest-1.2.13-3b352f)](https://github.com/IamShika/mfilm-darkroom-android/releases/latest)
 [![Films](https://img.shields.io/badge/films-68-3b352f)](FILMS.md)
 [![Android](https://img.shields.io/badge/android-10%2B-3b352f)](#build-it)
 
@@ -38,17 +38,23 @@ puts on the card in `ML/DARKROOM`. Nothing from *Darkrooms* is used or reverse e
   file picker never lists them because a gallery app is not a file provider
 * or open a CR2 from a file manager and share one to it from another app — the frame is added to
   the queue and developed with the film and size already chosen
+* the controls are in **tabs under the preview** — **TONES** | **FILMS** | **BLOOM** | **PREVIEW** |
+  **SETTINGS** — so the preview stays on screen while you tone, pick the film or set the glow. The
+  gallery, Files and Roll buttons sit **above** the preview, and the print settings (size, stamp,
+  lossless) sit right above DEVELOP
 * see the frame **before** you develop it: the preview panel runs the same engine at its 720 × 480
   print, so the look on screen is the look DEVELOP writes. A **strip of thumbnails** sits under the
-  preview — every picked frame is selectable, the one on show is ringed in amber, tap another to
-  switch to it. The frame is decoded once and kept, so a slider or another film redraws it in a
-  moment instead of reading the RAW again
+  preview — the one on show is ringed in amber, tap another to preview it. Every thumbnail has a
+  **tick** to choose what to export, with **All** and **None** beside the count; DEVELOP exports
+  only the ticked frames. The frame is decoded once and kept, so a slider or another film redraws it
+  in a moment instead of reading the RAW again
 * **tone the picture before the film**: Exposure, Contrast, Highlights, Blacks, Whites, Vibrance and
   Black & white sliders sit above the rest of the knobs and are applied to the picture *before* the
   film's colour table, so the film sees the frame as you ask. The preview and every print go
   through the same values, and a saved preset keeps them too
-* choose one of the **68 film stocks** on a shelf like the camera's — COLOUR / SLIDE / B&W / CINE,
-  canisters in their box colours, with the film's blurb, ISO and process under the name
+* choose one of the **68 film stocks** on a shelf like the camera's — **RECENT** / COLOUR / SLIDE /
+  B&W / CINE, canisters in their box colours, with the film's blurb, ISO and process under the name.
+  RECENT remembers the films you used last
 * **find a film**: the search box above the tabs looks through every group at once by name, brand,
   key, process or speed, and the star tab is the shelf of your own films — hold a canister to keep
   it there (an amber star pins it on the lid), hold it again to take it off. Both are kept between
@@ -68,9 +74,16 @@ puts on the card in `ML/DARKROOM`. Nothing from *Darkrooms* is used or reverse e
   and Off; every preview and every DEVELOP goes through the values on screen
 * **keep a darkroom by name**: *Save this*, above the sliders, stores the film, every knob, the
   print size and the stamp under a name; one tap later puts all of it back, a long press forgets it
-* **before and after in the hand**: hold the preview to see the same frame with the Shadows and the
-  glow taken off, let go for the print; the bar under it is the frame's histogram, its clipped ends
-  marked in red
+* **compare in three ways**, chosen in the PREVIEW tab: **Hold** (press and hold to see the original
+  picture), **Slide** (drag a divider across the preview) or **Top / bottom** (the original above the
+  rendered frame). What the preview shows is up to you: tick or untick **colour adjustment**, **film
+  filter** and **bloom**, pick the **preview resolution** from Default (720 × 480) up to Full, turn
+  the **histogram** on or off, and choose whether **pinch to zoom** works. The original picture has
+  the film, the colour adjustments and the bloom taken off
+* **every slider has a number box** for an exact value and a **reset button** (↺); a **double tap** on
+  any slider also puts it back to its default. RESET in the TONES tab resets all the tone sliders
+* **full-screen preview**: tap FULL SCREEN above the preview for the same picture on black, with
+  pinch zoom and the same compare mode
 * **straighten and crop on the preview**: a Straighten slider turns the frame up to 10° either way,
   a Crop row picks the shape (whole frame, 1:1, 4:5, 3:2 or 16:9) and a Zoom slider tightens it. The
   preview turns as the finger moves — no develop — and DEVELOP cuts the print to the same window, so
@@ -88,9 +101,10 @@ puts on the card in `ML/DARKROOM`. Nothing from *Darkrooms* is used or reverse e
   film, same time), the app asks: **Replace** it, **Keep both** (the new one gets `(1)`, `(2)`, … at
   the end of its name), **Skip** this image, or **Cancel all jobs**. A *Do this to all images in the
   same situation* tick answers the same way for the rest of the batch
-* **the app updates itself**: on launch it asks GitHub for the latest release; when there is a newer
-  one a button at the foot of the page says so, downloads the APK with Android's download manager,
-  and hands it to the installer (Android will ask once to allow installs from this app)
+* **the app updates itself**: the SETTINGS tab has a **Check for updates** button; it asks GitHub
+  for the latest release on launch too, and when there is a newer one the button says so, downloads
+  the APK with Android's download manager, and hands it to the installer (Android will ask once to
+  allow installs from this app)
 * **no cache hoarding**: the RAW copies and intermediate JPEGs a preview or a batch makes are
   working files only — the cache is swept on launch, a frame's copy is dropped when the next one
   is previewed, and the batch folder is emptied when the roll ends

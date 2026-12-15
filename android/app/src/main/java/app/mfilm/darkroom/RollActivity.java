@@ -331,7 +331,7 @@ public class RollActivity extends Activity {
                 copy(frames.get(i), raw);
                 int r = MfilmNative.develop(raw.getAbsolutePath(), jpeg.getAbsolutePath(),
                         filmIndex, 0, 0, 0, 0, 0, 0, 0, 0, 100,
-                        0, 0, 0, 0, 0, 0, 0, 92, 0, "", null);
+                        0, 0, 0, 0, 0, 0, 0, 0, 92, 0, "", null);
                 raw.delete();
                 if (r == 0) {
                     Bitmap b = decode(jpeg, 480);

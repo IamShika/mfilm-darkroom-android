@@ -475,6 +475,7 @@ struct fos_dev
     /* the phone's preview (fos_dev_preview_mode): the frame stays decoded so
      * the sliders and the film shelf can draw it again in one pass */
     int keep, preview_only;
+    int no_film;                        /* the preview with no film on it (fos_dev_film) */
     uint32_t *raw;                      /* the sums as the RAW gave them, for another render */
 
     /* where the time goes, for the log */
@@ -2533,6 +2534,13 @@ void fos_dev_tone(struct fos_dev *d, int exposure, int contrast, int highlights,
     if (d->tone_any) tone_build(d);
 }
 
+/* the preview with the film taken off (on 0): the frame's own colours, with
+ * the tone knobs on them, and none of the film's table, glow or grain */
+void fos_dev_film(struct fos_dev *d, int on)
+{
+    if (d) d->no_film = on ? 0 : 1;
+}
+
 /* a row of linear light through the tone knobs: the curve, then vibrance and
  * black-and-white on the colour (the film's table comes after this) */
 static __attribute__((noinline)) void tone_row(const struct fos_dev *d, uint16_t *lin, int n)
@@ -2608,6 +2616,44 @@ static __attribute__((noinline)) void finish_lut(const uint16_t *pos, uint8_t *o
     const uint8_t (*lut)[3] = tab->lut;
     for (const uint16_t *e = pos + 3 * n; pos < e; pos += 3, o += 3)
         lut_apply(lut, pos[0], pos[1], pos[2], o);
+}
+
+/* linear light to sRGB 0..255, for the preview with the film taken off */
+static uint8_t srgb_enc[4097];
+static int srgb_enc_ready;
+
+static const uint8_t *srgb_enc_table(void)
+{
+    if (!srgb_enc_ready)
+    {
+        for (int i = 0; i <= 4096; i++)
+        {
+            float v = i / 4096.0f;
+            v = v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+            int o = (int) (v * 255.0f + 0.5f);
+            srgb_enc[i] = (uint8_t) (o < 0 ? 0 : o > 255 ? 255 : o);
+        }
+        srgb_enc_ready = 1;
+    }
+    return srgb_enc;
+}
+
+/* a row with no film on it: the tone curve's linear light, the vignette,
+ * straight to sRGB -- no film's table, glow or grain */
+static __attribute__((noinline)) void finish_direct(const uint16_t *lin, uint8_t *o, int n, int vy, const int16_t *vx)
+{
+    const uint8_t *enc = srgb_enc_table();
+    for (const uint16_t *e = lin + 3 * n; lin < e; lin += 3, o += 3, vx++)
+    {
+        int vig = vy - *vx;
+        for (int c = 0; c < 3; c++)
+        {
+            int v = (lin[c] * vig) >> 12;
+            if (v < 0) v = 0;
+            if (v > 4096) v = 4096;
+            o[c] = enc[v];
+        }
+    }
 }
 
 /* The grain is drawn the way Darkrooms draws it: a draw at every print pixel, spread over its
@@ -3472,15 +3518,23 @@ static __attribute__((noinline)) void stage_finish_image(struct fos_dev *d, int 
         for (int j = 0; j < GW; j++) grow[j] = g0[j] * (8 - fy) + g1[j] * fy;
     }
     tone_row(d, d->lin + 3 * (y * W + d->px0), d->pw);
-    finish_pos(d->lin + 3 * (y * W + d->px0), d->pos, d->pw, 4096 - d->vig_y[y], d->vig_x,
-               d->glow ? grow : 0, d->gx + d->px0, d->fx + d->px0, hal, (int) (L->hal_thr * 4096));
-    finish_lut(d->pos, o + 3 * d->px0, d->pw);
+    if (d->no_film)
+        finish_direct(d->lin + 3 * (y * W + d->px0), o + 3 * d->px0, d->pw, 4096 - d->vig_y[y], d->vig_x);
+    else
+    {
+        finish_pos(d->lin + 3 * (y * W + d->px0), d->pos, d->pw, 4096 - d->vig_y[y], d->vig_x,
+                   d->glow ? grow : 0, d->gx + d->px0, d->fx + d->px0, hal, (int) (L->hal_thr * 4096));
+        finish_lut(d->pos, o + 3 * d->px0, d->pw);
+    }
     if (d->shadows) shadow_row(o + 3 * d->px0, d->pw, d->shadows);
-    int c = grain_clump(L, d->pw, grain_ref(d)), q3, q2, q1, q0;
-    grain_taps(c, &q3, &q2, &q1, &q0);
-    int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
-    grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
-    if (grain) finish_grain(o + 3 * d->px0, d->pw, d->seed, grain, L->mono, d->px0, y, q3, q2, q1, q0);
+    if (!d->no_film)
+    {
+        int c = grain_clump(L, d->pw, grain_ref(d)), q3, q2, q1, q0;
+        grain_taps(c, &q3, &q2, &q1, &q0);
+        int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
+        grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
+        if (grain) finish_grain(o + 3 * d->px0, d->pw, d->seed, grain, L->mono, d->px0, y, q3, q2, q1, q0);
+    }
 }
 
 /* the picture printed bigger: its size from the picture, its rows from
@@ -3539,15 +3593,23 @@ static __attribute__((noinline)) void big_finish_image(struct fos_dev *d, int y,
     for (int x = 0; x < bw; x++)
         picture_pixel(d, x, y, bw, d->bh, lin + 3 * x);
     tone_row(d, lin, bw);
-    finish_pos(lin, cam, bw, 4096 - d->bvig_y[y], d->bvig_x, d->glow ? grow : 0, d->bgx, d->bfx, hal,
-               (int) (L->hal_thr * 4096));
-    finish_lut(cam, rgb, bw);
+    if (d->no_film)
+        finish_direct(lin, rgb, bw, 4096 - d->bvig_y[y], d->bvig_x);
+    else
+    {
+        finish_pos(lin, cam, bw, 4096 - d->bvig_y[y], d->bvig_x, d->glow ? grow : 0, d->bgx, d->bfx, hal,
+                   (int) (L->hal_thr * 4096));
+        finish_lut(cam, rgb, bw);
+    }
     if (d->shadows) shadow_row(rgb, bw, d->shadows);
-    int c = grain_clump(L, bw, grain_ref(d)), q3, q2, q1, q0;
-    grain_taps(c, &q3, &q2, &q1, &q0);
-    int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
-    grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
-    if (grain) finish_grain(rgb, bw, d->seed, grain, L->mono, 0, y, q3, q2, q1, q0);
+    if (!d->no_film)
+    {
+        int c = grain_clump(L, bw, grain_ref(d)), q3, q2, q1, q0;
+        grain_taps(c, &q3, &q2, &q1, &q0);
+        int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
+        grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
+        if (grain) finish_grain(rgb, bw, d->seed, grain, L->mono, 0, y, q3, q2, q1, q0);
+    }
     stamp_row(d->smask[1], d->sm_w[1], d->sm_h[1], rgb, bw, d->bh, y);
     bloom_row(d, rgb, bw, y, bw, d->bh);
 }
@@ -3622,17 +3684,25 @@ static __attribute__((noinline)) void stage_finish(struct fos_dev *d, int y)
     memset(o, 0, 3 * px0);
     memset(o + 3 * (px0 + pw), 0, 3 * (W - px0 - pw));
     tone_row(d, d->lin + 3 * (y * W + px0), pw);
-    finish_pos(d->lin + 3 * (y * W + px0), d->pos, pw, 4096 - d->vig_y[y], d->vig_x,
-               d->glow ? grow : 0, d->gx + px0, d->fx + px0, hal, (int) (L->hal_thr * 4096));
-    finish_lut(d->pos, o + 3 * px0, pw);
+    if (d->no_film)
+        finish_direct(d->lin + 3 * (y * W + px0), o + 3 * px0, pw, 4096 - d->vig_y[y], d->vig_x);
+    else
+    {
+        finish_pos(d->lin + 3 * (y * W + px0), d->pos, pw, 4096 - d->vig_y[y], d->vig_x,
+                   d->glow ? grow : 0, d->gx + px0, d->fx + px0, hal, (int) (L->hal_thr * 4096));
+        finish_lut(d->pos, o + 3 * px0, pw);
+    }
     if (d->shadows) shadow_row(o + 3 * px0, pw, d->shadows);
-    int c = grain_clump(L, pw, grain_ref(d)), q3, q2, q1, q0;
-    grain_taps(c, &q3, &q2, &q1, &q0);
-    int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
-    grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
-    /* the clump is the print's own width's, as the enlargement's is: the screen print is only
-     * FOS_PRINT_W wide on a landscape frame, and a portrait or cropped one is narrower still */
-    if (grain) finish_grain(o + 3 * px0, pw, d->seed, grain, L->mono, px0, y, q3, q2, q1, q0);
+    if (!d->no_film)
+    {
+        int c = grain_clump(L, pw, grain_ref(d)), q3, q2, q1, q0;
+        grain_taps(c, &q3, &q2, &q1, &q0);
+        int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
+        grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
+        /* the clump is the print's own width's, as the enlargement's is: the screen print is only
+         * FOS_PRINT_W wide on a landscape frame, and a portrait or cropped one is narrower still */
+        if (grain) finish_grain(o + 3 * px0, pw, d->seed, grain, L->mono, px0, y, q3, q2, q1, q0);
+    }
 }
 
 /* the thumbnail: 6 x 6 boxes, a row of them at a time */
@@ -3852,15 +3922,23 @@ static __attribute__((noinline)) void big_finish(struct fos_dev *d, int y, uint8
         const int32_t *g0 = d->glow + gy * GW, *g1 = g0 + GW;
         for (int j = 0; j < GW; j++) grow[j] = g0[j] * (8 - fy) + g1[j] * fy;
     }
-    finish_pos(lin, cam, bw, 4096 - d->bvig_y[y], d->bvig_x, d->glow ? grow : 0, d->bgx, d->bfx, hal,
-               (int) (L->hal_thr * 4096));
-    finish_lut(cam, rgb, bw);
+    if (d->no_film)
+        finish_direct(lin, rgb, bw, 4096 - d->bvig_y[y], d->bvig_x);
+    else
+    {
+        finish_pos(lin, cam, bw, 4096 - d->bvig_y[y], d->bvig_x, d->glow ? grow : 0, d->bgx, d->bfx, hal,
+                   (int) (L->hal_thr * 4096));
+        finish_lut(cam, rgb, bw);
+    }
     if (d->shadows) shadow_row(rgb, bw, d->shadows);
-    int c = grain_clump(L, bw, grain_ref(d)), q3, q2, q1, q0;
-    grain_taps(c, &q3, &q2, &q1, &q0);
-    int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
-    grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
-    if (grain) finish_grain(rgb, bw, d->seed, grain, L->mono, 0, y, q3, q2, q1, q0);
+    if (!d->no_film)
+    {
+        int c = grain_clump(L, bw, grain_ref(d)), q3, q2, q1, q0;
+        grain_taps(c, &q3, &q2, &q1, &q0);
+        int grain = (int) (L->grain * 255 * GRAIN_GAIN * 256 * grain_blur(q3, q2, q1, q0));
+        grain = grain * d->grain_adj / 100;     /* the phone's Grain slider: 100 is the stock's own */
+        if (grain) finish_grain(rgb, bw, d->seed, grain, L->mono, 0, y, q3, q2, q1, q0);
+    }
     stamp_row(d->smask[1], d->sm_w[1], d->sm_h[1], rgb, bw, d->bh, y);
     bloom_row(d, rgb, bw, y, bw, d->bh);
 }
