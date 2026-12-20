@@ -315,8 +315,8 @@ FOS_INLINE void lut_apply(const uint8_t (*lut)[3], int pr, int pg, int pb, uint8
 #define CHUNK       (192 * 1024)        /* read from the card at a time */
 #define GW          (FOS_PRINT_W / 4)   /* the halation's grid */
 #define GH          (FOS_PRINT_H / 4)
-#define BGW         (FOS_PRINT_W / 2)   /* the Glow panel's grid */
-#define BGH         (FOS_PRINT_H / 2)
+#define BGW         FOS_PRINT_W         /* the Glow panel's grid: the print's own pixels, */
+#define BGH         FOS_PRINT_H         /* so a streak is a fine line, not a band */
 #define FAST_BITS   9
 #define DIFF_BITS   11
 #define UNPACK      2688                /* samples decoded at a time: an EOS M slice's row */
@@ -3280,8 +3280,8 @@ static void bloom_colour(int style, int amount, int warmth, float k[3])
         if (t >= 0) { k[0] = 1 + 0.35f * t; k[1] = 1 - 0.05f * t; k[2] = 1 - 0.75f * t; }
         else        { k[0] = 1 + 0.40f * t; k[1] = 1 + 0.12f * t; k[2] = 1 - 0.30f * t; }
         gain = style == FOS_BLOOM_DIFFUSION ? 2.2f * a
-             : style == FOS_BLOOM_MOTION    ? 1.3f * a
-             : style == FOS_BLOOM_STREAK    ? 1.8f * a
+             : style == FOS_BLOOM_MOTION    ? 2.4f * a
+             : style == FOS_BLOOM_STREAK    ? 3.6f * powf(a, 1.25f)
              :                                1.1f * powf(a, 1.2f);
     }
     for (int c = 0; c < 3; c++) k[c] *= gain;
@@ -3305,6 +3305,7 @@ static int bloom_build(struct fos_dev *d)
         return 0;
     }
     float *g = d->bloom;
+    const float cs = BGW / 360.0f;      /* the sizes below are in cells of a 360-wide grid */
 
     /* Range: 0 gathers only the near-white, 100 reaches down into the mid
      * tones; a soft knee, so nothing starts glowing with an edge */
@@ -3315,9 +3316,8 @@ static int bloom_build(struct fos_dev *d)
         {
             float *o = g + 3 * (y * w + x);
             o[0] = o[1] = o[2] = 0;
-            for (int k = 0; k < 4; k++)
             {
-                const uint8_t *p = d->rgb + 3 * ((2 * y + (k >> 1)) * W + 2 * x + (k & 1));
+                const uint8_t *p = d->rgb + 3 * (y * W + x);
                 /* a colour's brightness is its brightest channel: a red car
                  * glows red as a white one glows white */
                 int m = p[0] > p[1] ? p[0] : p[1];
@@ -3330,11 +3330,11 @@ static int bloom_build(struct fos_dev *d)
                 {
                     /* film's halation is the light's brightness, coloured by the backing */
                     float v = s * (0.2126f * glow_lin[p[0]] + 0.7152f * glow_lin[p[1]]
-                                   + 0.0722f * glow_lin[p[2]]) * 0.25f;
+                                   + 0.0722f * glow_lin[p[2]]);
                     o[0] += v; o[1] += v; o[2] += v;
                 }
                 else
-                    for (int c = 0; c < 3; c++) o[c] += s * glow_lin[p[c]] * 0.25f;
+                    for (int c = 0; c < 3; c++) o[c] += s * glow_lin[p[c]];
             }
         }
 
@@ -3344,34 +3344,43 @@ static int bloom_build(struct fos_dev *d)
          * at 0 a motion trail runs off to the left of its light */
         const float a = d->bloom_direction * 0.9f * 3.14159265f / 180.0f;
         const float ux = cosf(a), uy = -sinf(a);
-        glow_gauss(g, w, h, 0.5f, line);
         if (style == FOS_BLOOM_MOTION)
-            glow_trail(g, w, h, ux, uy, 20 + 3.5f * spread, two);
+            glow_trail(g, w, h, ux, uy, cs * (20 + 3.5f * spread), two);
         else
         {
             /* a streak runs both ways: the same trail, one each way, averaged */
             float *back = fos_port_alloc(n * (int) sizeof(float));
             if (!back) { fos_port_free(two); fos_port_free(line); fos_port_free(d->bloom); d->bloom = 0; return 0; }
             memcpy(back, g, (size_t) n * sizeof(float));
-            glow_trail(g, w, h, ux, uy, 30 + 4.0f * spread, two);
-            glow_trail(back, w, h, -ux, -uy, 30 + 4.0f * spread, two);
+            glow_trail(g, w, h, ux, uy, cs * (30 + 4.0f * spread), two);
+            glow_trail(back, w, h, -ux, -uy, cs * (30 + 4.0f * spread), two);
             for (int i = 0; i < n; i++) g[i] = 0.5f * (g[i] + back[i]);
             fos_port_free(back);
         }
-        /* Softness: the trail's own width, a fine line at 0, a haze at 100 */
-        glow_gauss(g, w, h, 0.3f + 0.035f * d->bloom_softness, line);
+        /* Softness: the trail's width across, a pixel-fine line up to 50, a
+         * soft ray at 100 -- along the trail it changes nothing */
+        const float sf = d->bloom_softness / 100.0f;
+        glow_gauss(g, w, h, 0.4f + cs * 2.5f * sf * sf * sf, line);
     }
     else if (style == FOS_BLOOM_HALATION)
-        glow_halo(g, two, w, h, 0.8f + 0.04f * spread, 3, 0, 0.7f, 0.3f, 0, line);
+        glow_halo(g, two, w, h, cs * (0.8f + 0.04f * spread), 3, 0, 0.7f, 0.3f, 0, line);
     else if (style == FOS_BLOOM_DIFFUSION)
-        glow_halo(g, two, w, h, 2 + 0.12f * spread, 2.5f, 0, 0.70f, 0.30f, 0, line);
+        glow_halo(g, two, w, h, cs * (2 + 0.12f * spread), 2.5f, 0, 0.70f, 0.30f, 0, line);
     else
-        glow_halo(g, two, w, h, 3 + 0.25f * spread, 2.5f, 5, 0.70f, 0.25f, 0.05f, line);
+        glow_halo(g, two, w, h, cs * (3 + 0.25f * spread), 2.5f, 5, 0.70f, 0.25f, 0.05f, line);
 
     float k[3];
     bloom_colour(style, d->bloom_amount, d->bloom_warmth, k);
+    /* a trail is squared after its strength: the dim wash a long trail
+     * leaves over everything drops away, and the lines from real light stay,
+     * as Lightroom's do (faint lines at 50, a smear past 60, a wash at 100) */
+    const int sq = style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK;
     for (int i = 0; i < n; i += 3)
-        for (int c = 0; c < 3; c++) g[i + c] *= k[c];
+        for (int c = 0; c < 3; c++)
+        {
+            float v = g[i + c] * k[c];
+            g[i + c] = sq ? v * v : v;
+        }
     fos_port_free(two);
     fos_port_free(line);
     return 1;
@@ -3383,7 +3392,7 @@ static int bloom_build(struct fos_dev *d)
  * brightness, a veil over the light and not a fog over the dark */
 static void bloom_mix(const struct fos_dev *d, uint8_t *px, float x, float y)
 {
-    float fx = x * 0.5f - 0.5f, fy = y * 0.5f - 0.5f;
+    float fx = x * BGW / (float) FOS_PRINT_W - 0.5f, fy = y * BGH / (float) FOS_PRINT_H - 0.5f;
     int x0 = (int) floorf(fx), y0 = (int) floorf(fy);
     float tx = fx - x0, ty = fy - y0;
     int cx0 = x0 < 0 ? 0 : x0 >= BGW ? BGW - 1 : x0, cx1 = x0 + 1 < 0 ? 0 : x0 + 1 >= BGW ? BGW - 1 : x0 + 1;
@@ -3426,7 +3435,7 @@ static void bloom_apply_rows(struct fos_dev *d, int y0, int y1)
     {
         if (y < top || y >= top + h) continue;
         uint8_t *p = d->rgb + 3 * (y * W + x0);
-        for (int x = 0; x < w; x++, p += 3) bloom_mix(d, p, (float) (x0 + x), (float) y);
+        for (int x = 0; x < w; x++, p += 3) bloom_mix(d, p, x0 + x + 0.5f, y + 0.5f);
     }
 }
 
