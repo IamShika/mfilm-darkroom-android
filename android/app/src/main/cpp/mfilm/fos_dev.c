@@ -315,6 +315,8 @@ FOS_INLINE void lut_apply(const uint8_t (*lut)[3], int pr, int pg, int pb, uint8
 #define CHUNK       (192 * 1024)        /* read from the card at a time */
 #define GW          (FOS_PRINT_W / 4)   /* the halation's grid */
 #define GH          (FOS_PRINT_H / 4)
+#define BGW         (FOS_PRINT_W / 2)   /* the Glow panel's grid */
+#define BGH         (FOS_PRINT_H / 2)
 #define FAST_BITS   9
 #define DIFF_BITS   11
 #define UNPACK      2688                /* samples decoded at a time: an EOS M slice's row */
@@ -457,6 +459,7 @@ struct fos_dev
 
     /* the phone's knobs (fos_dev_adjust, fos_dev_grain) */
     int shadows, bloom_style, bloom_amount, bloom_range, bloom_spread, bloom_warmth;
+    int bloom_direction, bloom_softness;    /* motion and streak only (fos_dev_glow_shape) */
     int grain_adj;                      /* the film stock's grain, 0..200 percent */
     /* the phone's tone knobs (fos_dev_tone): applied to the linear light
      * before the film's table, so the film sees the frame as asked */
@@ -464,8 +467,7 @@ struct fos_dev
     int tone_any;
     uint16_t tone_lut[4097];
     int quality;                        /* the JPEG's quality, 1..100 (the print's, and the big print's) */
-    uint16_t *bloom;                    /* the glow, GW x GH, 1/256 of a level */
-    int bloom_tint[3], bloom_gain;      /* its colour and strength (1/256) */
+    float *bloom;                       /* the glow, BGW x BGH RGB, linear light, colour and strength in */
 
     /* the date in the corner (fos_dev_stamp): its mask at the screen's size and at the big print's */
     int stamp;
@@ -2143,6 +2145,13 @@ void fos_dev_adjust(struct fos_dev *d, int shadows, int style, int amount, int r
     if (!d->bloom_amount) d->bloom_style = FOS_BLOOM_OFF;
 }
 
+void fos_dev_glow_shape(struct fos_dev *d, int direction, int softness)
+{
+    if (!d) return;
+    d->bloom_direction = fos_clamp(direction, -100, 100);
+    d->bloom_softness = fos_clamp(softness, 0, 100);
+}
+
 /* How much of the film stock's grain the print gets: 0 leaves it off, 100 is
  * the stock's own, 200 twice as much. The camera's prints are the stock's
  * own, so a frame developed without touching this comes out as it always did. */
@@ -3106,14 +3115,14 @@ void fos_dev_test_grain(uint8_t *o, int w, int h, int c, int grain, int mono, in
 /* ---------------------------------------------------------------- the phone's knobs
  *
  * Lightroom's Glow panel in the engine's own terms: the light above Range is
- * gathered, spread by Spread, coloured by the style, and laid back over the
- * print by Amount. The styles:
+ * gathered, spread by Spread, coloured by the style and Warmth, and laid back
+ * over the print by Amount. The styles:
  *
- *   bloom       a soft even haze about the highlights
- *   diffusion   a wider, paler veil
+ *   bloom       a soft glow spreading out from the brightest areas
+ *   diffusion   the whole frame softened under a luminous veil, blacks kept
  *   halation    a tight red-orange halo, as film takes from its backing
- *   motion      smeared along the frame
- *   streak      smeared far along it, as an anamorphic lens does
+ *   motion      the glow dragged one way along Direction
+ *   streak      dragged both ways, as stage lights and anamorphic lenses do
  *
  * Shadows lifts the dark end of the finished print: some frames come out
  * darker than the phone's screen showed them. All of it is off at 0, so the
@@ -3132,237 +3141,273 @@ static void shadow_row(uint8_t *o, int n, int s)
         }
 }
 
-/* the glow's colour, how far it reaches, and whether it runs across the frame only */
-static void bloom_tint(int style, int warmth, int tint[3], int *reach, int *across, int *strength)
+/* ---- the glow, as Lightroom's Glow panel makes it ----
+ *
+ * The glow is the picture's own light: every pixel above Range gives off its
+ * own colour (a red jersey glows red, a white car white), worked in linear
+ * light on a grid half the screen's print, then screened back over the print.
+ * Bloom and Diffusion spread it round with a long-tailed blur (three
+ * gaussians, each wider than the last); Halation spreads only the light's
+ * brightness, tight, in red-orange; Motion drags it one way, Streak both ways,
+ * along Direction, blurred across by Softness.
+ */
+
+static float glow_lin[256];             /* sRGB level to linear light */
+static uint8_t glow_srgb[4097];         /* linear light, 4096 = 1.0, to an sRGB level */
+static int glow_ready;
+
+static void glow_tables(void)
 {
-    switch (style)
+    if (glow_ready) return;
+    for (int i = 0; i < 256; i++)
     {
-        case FOS_BLOOM_DIFFUSION:  tint[0] = 255; tint[1] = 253; tint[2] = 248; *reach = 150; *across = 0; *strength = 240; break;
-        case FOS_BLOOM_HALATION:   tint[0] = 255; tint[1] = 96;  tint[2] = 58;  *reach = 60;  *across = 0; *strength = 240; break;
-        case FOS_BLOOM_MOTION:     tint[0] = 252; tint[1] = 250; tint[2] = 246; *reach = 110; *across = 1; *strength = 110; break;
-        case FOS_BLOOM_STREAK:     tint[0] = 255; tint[1] = 244; tint[2] = 226; *reach = 180; *across = 1; *strength = 90; break;
-        default:                   tint[0] = 255; tint[1] = 247; tint[2] = 238; *reach = 120; *across = 0; *strength = 250; break;
+        float c = i / 255.0f;
+        glow_lin[i] = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
     }
-    /* warmth, -100 blue .. 100 amber */
-    tint[0] += warmth * 45 / 100;
-    tint[2] -= warmth * 60 / 100;
-    for (int c = 0; c < 3; c++)
+    for (int i = 0; i <= 4096; i++)
     {
-        if (tint[c] < 0) tint[c] = 0;
-        if (tint[c] > 255) tint[c] = 255;
+        float v = i / 4096.0f;
+        float s = v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1 / 2.4f) - 0.055f;
+        glow_srgb[i] = (uint8_t) (s * 255 + 0.5f);
+    }
+    glow_ready = 1;
+}
+
+/* a box blur of radius r over a w x h plane of RGB, across or down: each cell
+ * the mean of what lies within r of it inside the frame (no dark edge) */
+static void glow_box(float *p, int w, int h, int r, int across, float *line)
+{
+    if (r < 1) return;
+    const int n = across ? w : h, m = across ? h : w;
+    const int step = across ? 3 : 3 * w, next = across ? 3 * w : 3;
+    if (r > n - 1) r = n - 1;
+    for (int j = 0; j < m; j++)
+    {
+        float *q = p + j * next;
+        for (int c = 0; c < 3; c++)
+        {
+            float sum = 0;
+            int lo = 0, hi = 0;             /* the window [lo, hi) */
+            for (int i = 0; i < n; i++)
+            {
+                int a = i - r < 0 ? 0 : i - r, b = i + r + 1 > n ? n : i + r + 1;
+                while (hi < b) sum += q[hi++ * step + c];
+                while (lo < a) sum -= q[lo++ * step + c];
+                line[i] = sum / (float) (b - a);
+            }
+            for (int i = 0; i < n; i++) q[i * step + c] = line[i];
+        }
     }
 }
 
-/* a [1 2 1] pass each way over a plane of the glow's grid, in 1/16 of a
- * level (so the spreading of a dim glow, 60 passes of it, doesn't round away
- * to nothing); stride taps further out, for the long smear of a streak */
-static void bloom_blur(uint16_t *p, int w, int h, int passes, int across, int down, int stride)
+/* a gaussian of sigma cells: three box passes each way */
+static void glow_gauss(float *p, int w, int h, float sigma, float *line)
 {
-    int tmp[GW > GH ? GW : GH];
-    for (int pass = 0; pass < passes; pass++)
+    int r = (int) ((sqrtf(4 * sigma * sigma + 1) - 1) / 2 + 0.5f);
+    if (r < 1) return;
+    for (int k = 0; k < 3; k++) glow_box(p, w, h, r, 1, line);
+    for (int k = 0; k < 3; k++) glow_box(p, w, h, r, 0, line);
+}
+
+/* light dragged len cells along (ux, uy) from where it starts, fading as it
+ * goes (e^-3 at len): each cell gathers what lies behind it. Doubling steps,
+ * so a trail of 256 cells is 9 passes; the frame's outside is dark. */
+static void glow_trail(float *p, int w, int h, float ux, float uy, float len, float *q)
+{
+    float decay = expf(-2.5f / len), ds = decay, norm = 1;
+    for (int s = 1; s < 2 * len; s *= 2)
     {
-        if (across)
-            for (int y = 0; y < h; y++)
-            {
-                uint16_t *r = p + y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    int a = x >= stride ? x - stride : 0, b = x + stride < w ? x + stride : w - 1;
-                    tmp[x] = (r[a] + 2 * r[x] + r[b] + 2) >> 2;
-                }
-                for (int x = 0; x < w; x++) r[x] = (uint16_t) tmp[x];
-            }
-        if (down)
+        const float ox = s * ux, oy = s * uy;
+        for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
-                for (int y = 0; y < h; y++)
+                float *o = q + 3 * (y * w + x);
+                const float *a = p + 3 * (y * w + x);
+                float fx = x + ox, fy = y + oy;
+                int x0 = (int) floorf(fx), y0 = (int) floorf(fy);
+                float tx = fx - x0, ty = fy - y0;
+                for (int c = 0; c < 3; c++) o[c] = a[c];
+                for (int k = 0; k < 4; k++)
                 {
-                    int a = y >= stride ? y - stride : 0, b = y + stride < h ? y + stride : h - 1;
-                    tmp[y] = (p[a * w + x] + 2 * p[y * w + x] + p[b * w + x] + 2) >> 2;
+                    int sx = x0 + (k & 1), sy = y0 + (k >> 1);
+                    if (sx < 0 || sx >= w || sy < 0 || sy >= h) continue;
+                    float wt = ds * ((k & 1) ? tx : 1 - tx) * ((k >> 1) ? ty : 1 - ty);
+                    const float *b = p + 3 * (sy * w + sx);
+                    for (int c = 0; c < 3; c++) o[c] += wt * b[c];
                 }
-                for (int y = 0; y < h; y++) p[y * w + x] = (uint16_t) tmp[y];
             }
+        memcpy(p, q, (size_t) w * h * 3 * sizeof(float));
+        norm *= 1 + ds;
+        ds *= ds;
     }
+    for (int i = 0; i < w * h * 3; i++) p[i] /= norm;
 }
 
-/* a box blur across the plane: the long smear a lens makes of a highlight,
- * which a glow's [1 2 1] passes would take a hundred of to reach */
-static void bloom_box(uint16_t *p, int w, int h, int radius)
+/* bloom and diffusion: three gaussians, sigma, sigma * s2 and sigma * s3,
+ * weighed w1 : w2 : w3 -- a soft core and a long, faint tail */
+static void glow_halo(float *p, float *acc, int w, int h, float sigma, float s2, float s3,
+                      float w1, float w2, float w3, float *line)
 {
-    uint32_t run[GW + 1];
-    int tmp[GW];
-    if (radius < 1) radius = 1;
-    if (radius > w / 2) radius = w / 2;
-    for (int y = 0; y < h; y++)
+    const int n = w * h * 3;
+    glow_gauss(p, w, h, sigma, line);
+    for (int i = 0; i < n; i++) acc[i] = w1 * p[i];
+    glow_gauss(p, w, h, sigma * sqrtf(s2 * s2 - 1), line);
+    for (int i = 0; i < n; i++) acc[i] += w2 * p[i];
+    if (w3 > 0)
     {
-        uint16_t *r = p + y * w;
-        run[0] = 0;
-        for (int x = 0; x < w; x++) run[x + 1] = run[x] + r[x];
-        for (int x = 0; x < w; x++)
-        {
-            int a = x - radius < 0 ? 0 : x - radius;
-            int b = x + radius + 1 > w ? w : x + radius + 1;
-            /* the mean stays in the plane's own 1/256 of a level: eight more
-             * bits would run past 16 and wrap a bright area back to black */
-            tmp[x] = (int) ((run[b] - run[a] + (b - a) / 2) / (b - a));
-        }
-        for (int x = 0; x < w; x++) r[x] = (uint16_t) tmp[x];
+        glow_gauss(p, w, h, sigma * sqrtf(s3 * s3 - s2 * s2), line);
+        for (int i = 0; i < n; i++) acc[i] += w3 * p[i];
     }
+    memcpy(p, acc, (size_t) n * sizeof(float));
 }
 
-/* a box blur down the plane: with bloom_box it is the wide average about a
- * cell, which a broad bright area leaves nothing of */
-static void bloom_box_down(uint16_t *p, int w, int h, int radius)
+/* the glow's colour and strength: Warmth tints it blue to amber (halation:
+ * orange to deep red), Amount sets how bright it lands */
+static void bloom_colour(int style, int amount, int warmth, float k[3])
 {
-    uint32_t run[GH + 1];
-    int tmp[GH];
-    if (radius < 1) radius = 1;
-    if (radius > h / 2) radius = h / 2;
-    for (int x = 0; x < w; x++)
+    const float a = amount / 100.0f, t = warmth / 100.0f;
+    float gain;
+    if (style == FOS_BLOOM_HALATION)
     {
-        run[0] = 0;
-        for (int y = 0; y < h; y++) run[y + 1] = run[y] + p[y * w + x];
-        for (int y = 0; y < h; y++)
-        {
-            int a = y - radius < 0 ? 0 : y - radius;
-            int b = y + radius + 1 > h ? h : y + radius + 1;
-            tmp[y] = (int) ((run[b] - run[a] + (b - a) / 2) / (b - a));
-        }
-        for (int y = 0; y < h; y++) p[y * w + x] = (uint16_t) tmp[y];
+        /* orange at -100, red-orange at 0, deep red at +100 */
+        k[0] = 1.0f;
+        k[1] = 0.42f - 0.22f * t;
+        k[2] = 0.16f - 0.08f * t;
+        gain = 1.0f * a;
     }
+    else
+    {
+        if (t >= 0) { k[0] = 1 + 0.35f * t; k[1] = 1 - 0.05f * t; k[2] = 1 - 0.75f * t; }
+        else        { k[0] = 1 + 0.40f * t; k[1] = 1 + 0.12f * t; k[2] = 1 - 0.30f * t; }
+        gain = style == FOS_BLOOM_DIFFUSION ? 2.2f * a
+             : style == FOS_BLOOM_MOTION    ? 1.3f * a
+             : style == FOS_BLOOM_STREAK    ? 1.8f * a
+             :                                1.1f * powf(a, 1.2f);
+    }
+    for (int c = 0; c < 3; c++) k[c] *= gain;
 }
 
-/* the finished print's highlights into the grid, spread: 0 when there is no
- * memory for it (the print is then left as it is) */
+/* the finished print's light into the grid, shaped by the style: 0 when there
+ * is no memory for it (the print is then left as it is) */
 static int bloom_build(struct fos_dev *d)
 {
-    const int W = FOS_PRINT_W;
-    int32_t *acc = fos_port_alloc(GW * GH * 4);
+    const int W = FOS_PRINT_W, w = BGW, h = BGH, n = BGW * BGH * 3;
+    const int style = d->bloom_style, spread = d->bloom_spread;
+    glow_tables();
     fos_port_free(d->bloom);
-    d->bloom = fos_port_alloc(GW * GH * 2);
-    if (!acc || !d->bloom) { fos_port_free(acc); fos_port_free(d->bloom); d->bloom = 0; return 0; }
-    memset(acc, 0, GW * GH * 4);
-    int tint[3], reach, across, strength;
-    bloom_tint(d->bloom_style, d->bloom_warmth, tint, &reach, &across, &strength);
-    for (int c = 0; c < 3; c++) d->bloom_tint[c] = tint[c];
-    d->bloom_gain = d->bloom_amount * strength * 256 / 10000;
-    /* Range picks where the glow is gathered from: 0 only the brightest,
-     * 100 down into the mid tones. A smear across the frame is a lens's, and
-     * only the frame's own bright points start one */
-    int thr = 235 - d->bloom_range * 140 / 100;
-    if (across && thr < 190) thr = 190;
-    for (int y = 0; y < FOS_PRINT_H; y++)
+    d->bloom = fos_port_alloc(n * (int) sizeof(float));
+    float *two = fos_port_alloc(n * (int) sizeof(float));
+    float *line = fos_port_alloc((BGW > BGH ? BGW : BGH) * (int) sizeof(float));
+    if (!d->bloom || !two || !line)
     {
-        const uint8_t *p = d->rgb + 3 * y * W;
-        int32_t *row = acc + (y >> 2) * GW;
-        for (int x = 0; x < W; x++, p += 3)
-        {
-            int l = (p[0] * 54 + p[1] * 183 + p[2] * 19) >> 8;
-            int e = l - thr;
-            /* a trail is brightest from the brightest point: the excess is
-             * squared, so a pale grey wall doesn't trail like a street lamp */
-            if (e > 0) row[x >> 2] += across ? e * e / 32 : e;
-        }
+        fos_port_free(d->bloom); fos_port_free(two); fos_port_free(line);
+        d->bloom = 0;
+        return 0;
     }
-    for (int i = 0; i < GW * GH; i++)
-    {
-        /* the cell's mean, in 1/256 of a level: acc[i] is 16 pixels of it, so
-         * * 16, and a single bright pixel is not rounded away */
-        long v = (long) acc[i] * 16;
-        d->bloom[i] = (uint16_t) (v > 65280 ? 65280 : v);
-    }
-    fos_port_free(acc);
+    float *g = d->bloom;
 
-    int passes = reach * d->bloom_spread / 100 + 2;
-    if (across)
-    {
-        /* motion and streak run along the frame only, a streak much further */
-        int len = d->bloom_style == FOS_BLOOM_STREAK ? 12 + d->bloom_spread
-                                                     : 3 + d->bloom_spread / 6;
-        /* A trail starts at a point of light, not at the sky or at the white
-         * wall behind it. Grain is smoothed first, then each cell's wide
-         * average is taken off in both directions: a broad area cancels out
-         * and a point of light stays. Without that the smear is a second,
-         * brighter copy of the scene. */
-        bloom_blur(d->bloom, GW, GH, 2, 1, 1, 1);
-        uint16_t *wide = fos_port_alloc(GW * GH * 2);
-        if (wide)
+    /* Range: 0 gathers only the near-white, 100 reaches down into the mid
+     * tones; a soft knee, so nothing starts glowing with an edge */
+    const float t = style == FOS_BLOOM_HALATION ? 0.97f - 0.30f * d->bloom_range / 100.0f
+                  : 0.85f - 0.70f * d->bloom_range / 100.0f, knee = 0.12f;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
         {
-            int hr = 2 + d->bloom_spread / 50;      /* a point's own width, not a wall's */
-            memcpy(wide, d->bloom, GW * GH * 2);
-            bloom_box(wide, GW, GH, hr);
-            bloom_box_down(wide, GW, GH, hr);
-            for (int i = 0; i < GW * GH; i++)
+            float *o = g + 3 * (y * w + x);
+            o[0] = o[1] = o[2] = 0;
+            for (int k = 0; k < 4; k++)
             {
-                int v = (int) d->bloom[i] - (int) wide[i];
-                d->bloom[i] = (uint16_t) (v > 0 ? v : 0);
+                const uint8_t *p = d->rgb + 3 * ((2 * y + (k >> 1)) * W + 2 * x + (k & 1));
+                /* a colour's brightness is its brightest channel: a red car
+                 * glows red as a white one glows white */
+                int m = p[0] > p[1] ? p[0] : p[1];
+                float l = (m > p[2] ? m : p[2]) / 255.0f;
+                /* halation is the film's: only real brightness reaches the backing */
+                if (style == FOS_BLOOM_HALATION) l = (p[0] * 0.2126f + p[1] * 0.7152f + p[2] * 0.0722f) / 255.0f;
+                float s = (l - (t - knee)) / (2 * knee);
+                s = s < 0 ? 0 : s > 1 ? 1 : s * s * (3 - 2 * s);
+                if (style == FOS_BLOOM_HALATION)
+                {
+                    /* film's halation is the light's brightness, coloured by the backing */
+                    float v = s * (0.2126f * glow_lin[p[0]] + 0.7152f * glow_lin[p[1]]
+                                   + 0.0722f * glow_lin[p[2]]) * 0.25f;
+                    o[0] += v; o[1] += v; o[2] += v;
+                }
+                else
+                    for (int c = 0; c < 3; c++) o[c] += s * glow_lin[p[c]] * 0.25f;
             }
-            fos_port_free(wide);
         }
-        else memset(d->bloom, 0, GW * GH * 2);   /* no memory: no trail at all */
-        /* A streak is a long, even line with soft ends; motion fades as it
-         * goes. Either way the trail tapers instead of ending in a bar. */
-        int r1 = d->bloom_style == FOS_BLOOM_STREAK ? len / 2 : len / 3;
-        if (r1 < 1) r1 = 1;
-        bloom_box(d->bloom, GW, GH, r1);
-        bloom_box(d->bloom, GW, GH, r1);
-        bloom_box(d->bloom, GW, GH, d->bloom_style == FOS_BLOOM_STREAK ? len / 4 + 1 : r1);
-        /* a streak is a thin line; motion has some height to it */
-        if (d->bloom_style != FOS_BLOOM_STREAK) bloom_blur(d->bloom, GW, GH, 2, 0, 1, 1);
-    }
-    else bloom_blur(d->bloom, GW, GH, passes, 1, 1, 1);
-    /* Spreading light thins it: bring the glow back to the strength of what
-     * it was gathered from (up to four times; a dim highlight stays dim),
-     * so Amount 100 is a strong glow and 25 a faint one. A trail is stretched
-     * far past its point, so it is brought all the way back instead. */
-    int peak = 0, cap = across ? 256 : 4;
-    for (int i = 0; i < GW * GH; i++) if (d->bloom[i] > peak) peak = d->bloom[i];
-    if (peak > 0)
+
+    if (style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK)
     {
-        int k = 255 * 256 * 256 / peak;
-        if (k > cap * 256) k = cap * 256;
-        for (int i = 0; i < GW * GH; i++)
+        /* Direction -100..100 is -90..90 degrees, up to the right positive;
+         * at 0 a motion trail runs off to the left of its light */
+        const float a = d->bloom_direction * 0.9f * 3.14159265f / 180.0f;
+        const float ux = cosf(a), uy = -sinf(a);
+        glow_gauss(g, w, h, 0.5f, line);
+        if (style == FOS_BLOOM_MOTION)
+            glow_trail(g, w, h, ux, uy, 20 + 3.5f * spread, two);
+        else
         {
-            int t = (int) d->bloom[i] * k >> 8;
-            d->bloom[i] = (uint16_t) (t > 65280 ? 65280 : t);
+            /* a streak runs both ways: the same trail, one each way, averaged */
+            float *back = fos_port_alloc(n * (int) sizeof(float));
+            if (!back) { fos_port_free(two); fos_port_free(line); fos_port_free(d->bloom); d->bloom = 0; return 0; }
+            memcpy(back, g, (size_t) n * sizeof(float));
+            glow_trail(g, w, h, ux, uy, 30 + 4.0f * spread, two);
+            glow_trail(back, w, h, -ux, -uy, 30 + 4.0f * spread, two);
+            for (int i = 0; i < n; i++) g[i] = 0.5f * (g[i] + back[i]);
+            fos_port_free(back);
         }
+        /* Softness: the trail's own width, a fine line at 0, a haze at 100 */
+        glow_gauss(g, w, h, 0.3f + 0.035f * d->bloom_softness, line);
     }
-#ifdef FOS_DEV_TEST
-    if (getenv("FOS_BLOOM_DEBUG"))
-        fprintf(stderr, "bloom: style %d, %d passes, tint %d %d %d, gain %d, peak %d\n",
-                d->bloom_style, passes, tint[0], tint[1], tint[2], d->bloom_gain, peak);
-#endif
+    else if (style == FOS_BLOOM_HALATION)
+        glow_halo(g, two, w, h, 0.8f + 0.04f * spread, 3, 0, 0.7f, 0.3f, 0, line);
+    else if (style == FOS_BLOOM_DIFFUSION)
+        glow_halo(g, two, w, h, 2 + 0.12f * spread, 2.5f, 0, 0.70f, 0.30f, 0, line);
+    else
+        glow_halo(g, two, w, h, 3 + 0.25f * spread, 2.5f, 5, 0.70f, 0.25f, 0.05f, line);
+
+    float k[3];
+    bloom_colour(style, d->bloom_amount, d->bloom_warmth, k);
+    for (int i = 0; i < n; i += 3)
+        for (int c = 0; c < 3; c++) g[i + c] *= k[c];
+    fos_port_free(two);
+    fos_port_free(line);
     return 1;
 }
 
-/* a level with the glow laid over it, an additive light screened in: the
- * print takes the glow without burning out where it is already bright */
-static int bloom_over(int v, int add)
+/* the glow at a place on the screen's print laid over a pixel: screened in
+ * linear light, so the print takes it without burning out where it is
+ * already bright. Diffusion keeps the blacks: it lands by the pixel's own
+ * brightness, a veil over the light and not a fog over the dark */
+static void bloom_mix(const struct fos_dev *d, uint8_t *px, float x, float y)
 {
-    return 255 - (255 - v) * (255 - add) / 255;
-}
-
-/* the glow at a place on the screen's print, 0..255 a colour */
-static void bloom_at(const struct fos_dev *d, float x, float y, int out[3])
-{
-    float fx = x * 0.25f - 0.5f, fy = y * 0.25f - 0.5f;
-    int x0 = (int) fx, y0 = (int) fy;
-    if (fx < (float) x0) x0--;
-    if (fy < (float) y0) y0--;
-    int tx = (int) ((fx - x0) * 256), ty = (int) ((fy - y0) * 256);
-    if (tx < 0) tx = 0; else if (tx > 256) tx = 256;
-    if (ty < 0) ty = 0; else if (ty > 256) ty = 256;
-    int cx0 = x0 < 0 ? 0 : x0 >= GW ? GW - 1 : x0, cx1 = x0 + 1 < 0 ? 0 : x0 + 1 >= GW ? GW - 1 : x0 + 1;
-    int cy0 = y0 < 0 ? 0 : y0 >= GH ? GH - 1 : y0, cy1 = y0 + 1 < 0 ? 0 : y0 + 1 >= GH ? GH - 1 : y0 + 1;
-    int a = d->bloom[cy0 * GW + cx0], b = d->bloom[cy0 * GW + cx1];
-    int c = d->bloom[cy1 * GW + cx0], e = d->bloom[cy1 * GW + cx1];
-    int top = a + ((b - a) * tx >> 8), bot = c + ((e - c) * tx >> 8);
-    int v = (top + ((bot - top) * ty >> 8) + 128) >> 8;    /* 1/256 of a level to a level */
-    v = v * d->bloom_gain >> 8;
+    float fx = x * 0.5f - 0.5f, fy = y * 0.5f - 0.5f;
+    int x0 = (int) floorf(fx), y0 = (int) floorf(fy);
+    float tx = fx - x0, ty = fy - y0;
+    int cx0 = x0 < 0 ? 0 : x0 >= BGW ? BGW - 1 : x0, cx1 = x0 + 1 < 0 ? 0 : x0 + 1 >= BGW ? BGW - 1 : x0 + 1;
+    int cy0 = y0 < 0 ? 0 : y0 >= BGH ? BGH - 1 : y0, cy1 = y0 + 1 < 0 ? 0 : y0 + 1 >= BGH ? BGH - 1 : y0 + 1;
+    const float *a = d->bloom + 3 * (cy0 * BGW + cx0), *b = d->bloom + 3 * (cy0 * BGW + cx1);
+    const float *c = d->bloom + 3 * (cy1 * BGW + cx0), *e = d->bloom + 3 * (cy1 * BGW + cx1);
+    float lin[3], veil = 1;
+    const int adds = d->bloom_style == FOS_BLOOM_BLOOM || d->bloom_style == FOS_BLOOM_HALATION;
+    for (int k = 0; k < 3; k++) lin[k] = glow_lin[px[k]];
+    if (d->bloom_style == FOS_BLOOM_DIFFUSION)
+    {
+        veil = 3.0f * (px[0] * 0.2126f + px[1] * 0.7152f + px[2] * 0.0722f) / 255.0f;
+        if (veil > 1) veil = 1;
+    }
     for (int k = 0; k < 3; k++)
     {
-        int a = v * d->bloom_tint[k] / 255;
-        out[k] = a > 255 ? 255 : a;
+        float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (e[k] - c[k]) * tx;
+        float gl = top + (bot - top) * ty;
+        if (gl > 1) gl = 1;
+        /* bloom and halation add light; the others screen it, so a trail
+         * or a veil doesn't burn out what is already bright */
+        float o = adds ? lin[k] + gl : lin[k] + (1 - lin[k]) * gl * veil;
+        if (o > 1) o = 1;
+        px[k] = glow_srgb[(int) (o * 4096 + 0.5f)];
     }
 }
 
@@ -3381,12 +3426,7 @@ static void bloom_apply_rows(struct fos_dev *d, int y0, int y1)
     {
         if (y < top || y >= top + h) continue;
         uint8_t *p = d->rgb + 3 * (y * W + x0);
-        for (int x = 0; x < w; x++, p += 3)
-        {
-            int add[3];
-            bloom_at(d, (float) (x0 + x), (float) y, add);
-            for (int c = 0; c < 3; c++) p[c] = (uint8_t) bloom_over(p[c], add[c]);
-        }
+        for (int x = 0; x < w; x++, p += 3) bloom_mix(d, p, (float) (x0 + x), (float) y);
     }
 }
 
@@ -3400,11 +3440,7 @@ static void bloom_row(const struct fos_dev *d, uint8_t *rgb, int n, int y, int b
     const float sy = d->image ? (float) d->py0 : 0;
     const float sh = d->image ? (float) d->ph : (float) FOS_PRINT_H;
     for (int x = 0; x < n; x++, rgb += 3)
-    {
-        int add[3];
-        bloom_at(d, sx + (x + 0.5f) * sw / bw, sy + (y + 0.5f) * sh / bh, add);
-        for (int c = 0; c < 3; c++) rgb[c] = (uint8_t) bloom_over(rgb[c], add[c]);
-    }
+        bloom_mix(d, rgb, sx + (x + 0.5f) * sw / bw, sy + (y + 0.5f) * sh / bh);
 }
 
 /* ---------------------------------------------------------------- a picture from outside */
@@ -4444,8 +4480,6 @@ int fos_dev_reprint(struct fos_dev *d, int film)
     if (d->glow) memset(d->glow, 0, GW * GH * 4);
     fos_port_free(d->bloom);
     d->bloom = 0;
-    d->bloom_gain = 0;
-    d->bloom_tint[0] = d->bloom_tint[1] = d->bloom_tint[2] = 0;
     d->err = 0;
     d->row = 0;
     if (d->image) d->stage = ST_IMAGE;      /* the picture is already in hand */

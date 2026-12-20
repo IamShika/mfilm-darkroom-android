@@ -128,7 +128,8 @@ public class MainActivity extends Activity {
     private TextView[] compareButtons;
     private boolean updateChecking;
     private HistogramView histogram;
-    private SliderRow shadowsRow, amountRow, rangeRow, spreadRow, warmthRow, grainRow, sharpenRow, qualityRow;
+    private SliderRow shadowsRow, amountRow, rangeRow, spreadRow, warmthRow, directionRow, softnessRow,
+            grainRow, sharpenRow, qualityRow;
     private SliderRow exposureRow, contrastRow, highlightsRow, blacksRow, whitesRow, vibranceRow, bwRow;
     private SliderRow straightenRow, zoomRow;
     private Spinner styleSpinner;
@@ -179,6 +180,8 @@ public class MainActivity extends Activity {
     private int bloomRange = 50;
     private int bloomSpread = 50;
     private int bloomWarmth;
+    private int bloomDirection;         // motion and streak only, as Lightroom shows them
+    private int bloomSoftness = 50;
     private int grain = 100;                 // percent of the stock's own grain: 0..200
     private int sharpen;                     // 0..100, the print sharpened after it is developed
     private int quality = 92;                // the JPEG's: 40..100
@@ -227,6 +230,9 @@ public class MainActivity extends Activity {
         bloomRange = prefs.getInt("range", 50);
         bloomSpread = prefs.getInt("spread", 50);
         bloomWarmth = prefs.getInt("warmth", 0);
+        bloomDirection = prefs.getInt("direction", 0);
+        bloomSoftness = prefs.getInt("softness", 50);
+        MfilmNative.glowShape(bloomDirection, bloomSoftness);
         grain = prefs.getInt("grain", 100);
         sharpen = prefs.getInt("sharpen", 0);
         quality = prefs.getInt("quality", 92);
@@ -671,11 +677,13 @@ public class MainActivity extends Activity {
         prefs.edit().putInt("shadows", shadows).putInt("style", bloomStyle)
                 .putInt("amount", bloomAmount).putInt("range", bloomRange)
                 .putInt("spread", bloomSpread).putInt("warmth", bloomWarmth)
+                .putInt("direction", bloomDirection).putInt("softness", bloomSoftness)
                 .putInt("grain", grain).putInt("sharpen", sharpen)
                 .putInt("exposure", exposure).putInt("contrast", contrast)
                 .putInt("highlights", highlights).putInt("blacks", blacks)
                 .putInt("whites", whites).putInt("vibrance", vibrance).putInt("bw", bw)
                 .putInt("quality", quality).apply();
+        MfilmNative.glowShape(bloomDirection, bloomSoftness);
     }
 
     /** the frames last session had, if Android still lets us read them */
@@ -1145,7 +1153,7 @@ public class MainActivity extends Activity {
                 new String[]{ getString(R.string.bloom_off), getString(R.string.bloom_bloom),
                         getString(R.string.bloom_diffusion), getString(R.string.bloom_halation),
                         getString(R.string.bloom_motion), getString(R.string.bloom_streak) },
-                bloomStyle, v -> bloomStyle = v);
+                bloomStyle, v -> { bloomStyle = v; showGlowShape(); });
         amountRow = addSlider(bloomBox, getString(R.string.bloom_amount), 0, 100, 50,
                 bloomAmount, v -> bloomAmount = v);
         rangeRow = addSlider(bloomBox, getString(R.string.bloom_range), 0, 100, 50,
@@ -1154,6 +1162,11 @@ public class MainActivity extends Activity {
                 bloomSpread, v -> bloomSpread = v);
         warmthRow = addSlider(bloomBox, getString(R.string.bloom_warmth), -100, 100, 0,
                 bloomWarmth, v -> bloomWarmth = v);
+        directionRow = addSlider(bloomBox, getString(R.string.bloom_direction), -100, 100, 0,
+                bloomDirection, v -> bloomDirection = v);
+        softnessRow = addSlider(bloomBox, getString(R.string.bloom_softness), 0, 100, 50,
+                bloomSoftness, v -> bloomSoftness = v);
+        showGlowShape();
         grainRow = addSlider(bloomBox, getString(R.string.grain), 0, 200, 100,
                 grain, v -> grain = v);
         sharpenRow = addSlider(bloomBox, getString(R.string.sharpen), 0, 100, 0,
@@ -1161,6 +1174,14 @@ public class MainActivity extends Activity {
         /* the JPEG's quality changes only what is written, not the preview */
         qualityRow = addSlider(bloomBox, getString(R.string.quality), 40, 100, 92,
                 quality, v -> quality = v, this::saveKnobs);
+    }
+
+    /** Direction and Softness belong to motion and streak only, as in Lightroom */
+    private void showGlowShape() {
+        if (directionRow == null) return;
+        int vis = bloomStyle == 4 || bloomStyle == 5 ? View.VISIBLE : View.GONE;
+        directionRow.row.setVisibility(vis);
+        softnessRow.row.setVisibility(vis);
     }
 
     /** the PREVIEW tab: how to compare, which layers to show, and how big */
@@ -1563,6 +1584,7 @@ public class MainActivity extends Activity {
     private static final class Preset {
         String name = "", film = "";
         int shadows, style, amount = 50, range = 50, spread = 50, warmth;
+        int direction, softness = 50;
         int grain = 100, sharpen;
         int exposure, contrast, highlights, blacks, whites, vibrance, bw;
         int size = 1;
@@ -1572,7 +1594,8 @@ public class MainActivity extends Activity {
             return name + '\t' + film + '\t' + shadows + '\t' + style + '\t' + amount + '\t'
                     + range + '\t' + spread + '\t' + warmth + '\t' + size + '\t' + (stamp ? 1 : 0)
                     + '\t' + grain + '\t' + sharpen + '\t' + exposure + '\t' + contrast + '\t'
-                    + highlights + '\t' + blacks + '\t' + whites + '\t' + vibrance + '\t' + bw;
+                    + highlights + '\t' + blacks + '\t' + whites + '\t' + vibrance + '\t' + bw
+                    + '\t' + direction + '\t' + softness;
         }
 
         static Preset parse(String line) {
@@ -1604,6 +1627,11 @@ public class MainActivity extends Activity {
                     s.whites = Integer.parseInt(p[16]);
                     s.vibrance = Integer.parseInt(p[17]);
                     s.bw = Integer.parseInt(p[18]);
+                }
+                /* 1.2.17's motion and streak shape: a name kept before them is Lightroom's default */
+                if (p.length >= 21) {
+                    s.direction = Integer.parseInt(p[19]);
+                    s.softness = Integer.parseInt(p[20]);
                 }
             } catch (NumberFormatException e) {
                 return null;
@@ -1722,6 +1750,8 @@ public class MainActivity extends Activity {
         p.range = bloomRange;
         p.spread = bloomSpread;
         p.warmth = bloomWarmth;
+        p.direction = bloomDirection;
+        p.softness = bloomSoftness;
         p.grain = grain;
         p.sharpen = sharpen;
         p.exposure = exposure;
@@ -1782,6 +1812,8 @@ public class MainActivity extends Activity {
             rangeRow.setTo(clamp(p.range, 0, 100));
             spreadRow.setTo(clamp(p.spread, 0, 100));
             warmthRow.setTo(clamp(p.warmth, -100, 100));
+            directionRow.setTo(clamp(p.direction, -100, 100));
+            softnessRow.setTo(clamp(p.softness, 0, 100));
             grainRow.setTo(clamp(p.grain, 0, 200));
             sharpenRow.setTo(clamp(p.sharpen, 0, 100));
             styleSpinner.setSelection(clamp(p.style, 0, 5));

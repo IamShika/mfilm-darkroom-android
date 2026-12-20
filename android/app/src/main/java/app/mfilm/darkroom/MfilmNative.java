@@ -83,6 +83,13 @@ final class MfilmNative {
                                     int blacks, int whites, int vibrance, int bw,
                                     int stamp, String jpeg);
 
+    /**
+     * Motion and streak's shape for every develop and preview after this:
+     * direction -100..100 (-90..90 degrees, up to the right positive),
+     * softness 0..100 (a fine line to a haze).
+     */
+    static native void glowShape(int direction, int softness);
+
     /** Stop the develop in progress: it ends at its next step (STOP button). */
     static native void stop();
 
