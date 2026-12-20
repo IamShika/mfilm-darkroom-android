@@ -30,3 +30,9 @@ Findings (Streak and Motion, `joint.py`, one model per style fitted to its 14 ex
   twice): Range bends every part of the model, so both ends fit at once. Streak Range 0 10.2 to 8.4
   (blacks and highlights now level with Lightroom's), Range 100 13.0 to 12.1. Constants:
   `joint2_streak4.json`. Motion keeps v2.
+- v4 (Streak): a share of the trail (`cf`, 22%) stays a sharp line, unblurred by Softness
+  (`joint2_streak5.json`); Range 0 fitted on its own (`fit05.py`, `streak_low.json`: only the
+  near-white glows, full strength, long lines) and met by a straight line from Range 50. Range 0
+  8.4 to 8.2; at Range 0 blacks, mid tones and highlights within 0.4 of a level of Lightroom's.
+  Lightroom's thinnest lines (1-2 px at 720 wide) come from single bright rows at full size; the
+  engine gathers light from the 720x480 print, so those stay softer.
