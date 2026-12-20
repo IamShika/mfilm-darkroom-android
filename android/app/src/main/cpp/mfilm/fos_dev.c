@@ -3281,7 +3281,7 @@ static void bloom_colour(int style, int amount, int warmth, float k[3])
         else        { k[0] = 1 + 0.40f * t; k[1] = 1 + 0.12f * t; k[2] = 1 - 0.30f * t; }
         gain = style == FOS_BLOOM_DIFFUSION ? 2.2f * a
              : style == FOS_BLOOM_MOTION    ? 2.4f * a
-             : style == FOS_BLOOM_STREAK    ? 3.6f * powf(a, 1.25f)
+             : style == FOS_BLOOM_STREAK    ? 4.5f * powf(a, 1.25f)
              :                                1.1f * powf(a, 1.2f);
     }
     for (int c = 0; c < 3; c++) k[c] *= gain;
@@ -3322,8 +3322,9 @@ static int bloom_build(struct fos_dev *d)
                  * glows red as a white one glows white */
                 int m = p[0] > p[1] ? p[0] : p[1];
                 float l = (m > p[2] ? m : p[2]) / 255.0f;
-                /* halation is the film's: only real brightness reaches the backing */
-                if (style == FOS_BLOOM_HALATION) l = (p[0] * 0.2126f + p[1] * 0.7152f + p[2] * 0.0722f) / 255.0f;
+                /* halation is the film's, and a trail a lens's: only real
+                 * brightness starts one, not a red jersey */
+                if (style == FOS_BLOOM_HALATION || style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK) l = (p[0] * 0.2126f + p[1] * 0.7152f + p[2] * 0.0722f) / 255.0f;
                 float s = (l - (t - knee)) / (2 * knee);
                 s = s < 0 ? 0 : s > 1 ? 1 : s * s * (3 - 2 * s);
                 if (style == FOS_BLOOM_HALATION)
