@@ -14,10 +14,12 @@ Glow panel makes it") to Lightroom's, from exports of one photo.
 - `glow_harness.c`: builds the engine's glow block alone on a 720x480 RGB file
   (extract the block from fos_dev.c to `glow_block.c` first).
 
-Findings so far (Streak):
-- Lightroom screens the glow in a gamma-encoded space (about 2.4), not linear.
-- A pixel's brightest channel sets how much it glows.
+Findings (Streak and Motion, `joint.py`, one model per style fitted to its 14 exports at once):
+- Lightroom screens the glow in light^(1/gm), gm about 2.4-2.5, not in linear light.
+- A pixel's brightest channel sets how much it glows; Range moves the threshold and its knee.
+- The trail falls off as one exponential, about 7% of the width at Spread 50 (e^(1.45 u) per Spread).
 - At Warmth 0 the glow is slightly warm and about half as saturated as its sources.
-- Streak falls off as one exponential: about 9% of the width at Spread 50.
-- Softness is a small vertical blur.
-- Best fit so far: RMSE about 0.033 (sRGB, 0..1); free-form ceiling about 0.023.
+- Softness is the trail's width across: about 0.3 + 1.6 x softness/100 px of a 648-wide frame.
+- +Direction turns clockwise. At Direction 0 a motion trail runs to the right of its light.
+- Engine (`trail_build` in fos_dev.c) against Lightroom, 720x480: Streak 7.8-16.2 levels of 255
+  average (Range 100 worst), Motion 5.5-10.2. Fitted constants: `joint_streak2.json`, `joint_motion2.json`.

@@ -171,7 +171,7 @@ enum { FOS_BLOOM_OFF, FOS_BLOOM_BLOOM, FOS_BLOOM_DIFFUSION, FOS_BLOOM_HALATION,
 void fos_dev_adjust(struct fos_dev *d, int shadows, int style, int amount, int range,
                     int spread, int warmth);
 /* motion and streak's shape, set before the first step:
- *   direction -100..100  -90..90 degrees, 0 along the frame, up to the right positive
+ *   direction -180..180  degrees, 0 along the frame, clockwise positive (Lightroom's)
  *   softness    0..100   the trail's width, a fine line to a haze (0 before this) */
 void fos_dev_glow_shape(struct fos_dev *d, int direction, int softness);
 /* the film stock's grain on the print, 0..200 percent: 100 is the stock's own,

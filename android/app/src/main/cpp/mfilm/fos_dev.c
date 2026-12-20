@@ -2148,7 +2148,7 @@ void fos_dev_adjust(struct fos_dev *d, int shadows, int style, int amount, int r
 void fos_dev_glow_shape(struct fos_dev *d, int direction, int softness)
 {
     if (!d) return;
-    d->bloom_direction = fos_clamp(direction, -100, 100);
+    d->bloom_direction = fos_clamp(direction, -180, 180);
     d->bloom_softness = fos_clamp(softness, 0, 100);
 }
 
@@ -3209,13 +3209,13 @@ static void glow_gauss(float *p, int w, int h, float sigma, float *line)
     for (int k = 0; k < 3; k++) glow_box(p, w, h, r, 0, line);
 }
 
-/* light dragged len cells along (ux, uy) from where it starts, fading as it
- * goes (e^-3 at len): each cell gathers what lies behind it. Doubling steps,
- * so a trail of 256 cells is 9 passes; the frame's outside is dark. */
+/* light dragged along (ux, uy), falling off as e^(-d/len): each cell
+ * gathers what lies at x + d * (ux, uy), d >= 0. Doubling steps, so a trail
+ * of 256 cells is 11 passes; the frame's outside is dark. */
 static void glow_trail(float *p, int w, int h, float ux, float uy, float len, float *q)
 {
-    float decay = expf(-2.5f / len), ds = decay, norm = 1;
-    for (int s = 1; s < 2 * len; s *= 2)
+    float decay = expf(-1.0f / len), ds = decay, norm = 1;
+    for (int s = 1; s < 7 * len; s *= 2)
     {
         const float ox = s * ux, oy = s * uy;
         for (int y = 0; y < h; y++)
@@ -3261,6 +3261,110 @@ static void glow_halo(float *p, float *acc, int w, int h, float sigma, float s2,
     memcpy(p, acc, (size_t) n * sizeof(float));
 }
 
+/* Motion and Streak as fitted to Lightroom's exports of one photo, a slider
+ * at a time (tools/glow-calibration): u is a slider's distance from 50 over
+ * 50, lengths are in pixels of a 648-wide frame. Off by 5 to 12 levels of
+ * 255 on average against Lightroom, where no glow is off by 17 to 72. */
+struct trail_fit
+{
+    float t0, t1, k, k1;        /* the brightest channel that glows: t0 + t1 u(range), knee k e^(k1 u) */
+    float L0, l1;               /* fall-off length L0 e^(l1 u(spread)) */
+    float s0, s1;               /* width across: s0 + s1 softness/100 */
+    float g0, ga, gr, gr2;      /* strength g0 e^(gr u + gr2 u^2) (amount/50)^ga */
+    float gm, q;                /* screened in light^(1/gm); worked on light^q */
+    float sat, tg, tb, wR, wB;  /* its saturation, tint, and Warmth's pull on red and blue */
+};
+static const struct trail_fit streak_fit = {
+    0.8086f, -0.7190f, 0.2840f, -0.7943f, 45.707f, 1.4417f, 0.3066f, 1.6320f,
+    2.6385f, 0.9455f, -2.4803f, 2.3223f, 2.5022f, 1.4665f, 0.4770f, 1.0078f, 0.9145f, 0.3294f, -0.2486f };
+static const struct trail_fit motion_fit = {
+    0.8187f, -0.7185f, 0.2796f, -0.8489f, 43.948f, 1.4526f, 0.3924f, 1.6120f,
+    1.4032f, 0.9061f, -1.8984f, 1.7285f, 2.3578f, 1.2922f, 0.5364f, 1.0309f, 0.9126f, 0.3521f, -0.2763f };
+
+/* a trail is screened in light^(1/gm), as Lightroom's is: these turn a print
+ * level into that and back, made for the frame's gm (glow_gamma) */
+static float glow_enc[256];
+static uint8_t glow_dec[4097];
+static float glow_gm;
+
+static void glow_gamma(float gm)
+{
+    if (gm == glow_gm) return;
+    for (int i = 0; i < 256; i++) glow_enc[i] = powf(glow_lin[i], 1 / gm);
+    for (int i = 0; i <= 4096; i++)
+        glow_dec[i] = glow_srgb[(int) (powf(i / 4096.0f, gm) * 4096 + 0.5f)];
+    glow_gm = gm;
+}
+
+/* Motion and Streak: the print's light gathered by its brightest channel,
+ * dragged along Direction (both ways for a streak, to one side for motion),
+ * widened by Softness, then given its strength and colour. g holds the
+ * gathered light on the way in */
+static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
+{
+    const int W = FOS_PRINT_W, w = BGW, h = BGH, n = BGW * BGH * 3;
+    const int streak = d->bloom_style == FOS_BLOOM_STREAK;
+    const struct trail_fit *f = streak ? &streak_fit : &motion_fit;
+    const float ur = (d->bloom_range - 50) / 50.0f, us = (d->bloom_spread - 50) / 50.0f;
+    const float uw = d->bloom_warmth / 100.0f, px = BGW / 648.0f;
+    const float t = f->t0 + f->t1 * ur;
+    float k = f->k * expf(f->k1 * ur);
+    if (k < 0.01f) k = 0.01f;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            const uint8_t *p = d->rgb + 3 * (y * W + x);
+            int m = p[0] > p[1] ? p[0] : p[1];
+            float s = ((m > p[2] ? m : p[2]) / 255.0f - (t - k)) / (2 * k);
+            s = s < 0 ? 0 : s > 1 ? 1 : s * s * (3 - 2 * s);
+            float *o = g + 3 * (y * w + x);
+            for (int c = 0; c < 3; c++) o[c] = s > 0 ? powf(s * glow_lin[p[c]], f->q) : 0;
+        }
+    /* Lightroom turns +Direction clockwise; a motion trail runs off along it */
+    const float a = d->bloom_direction * 3.14159265f / 180.0f;
+    const float ux = cosf(a), uy = sinf(a), len = f->L0 * expf(f->l1 * us) * px;
+    if (streak)
+    {
+        /* both ways, the light's own cell counted once:
+         * (forward + back - (1 - r) light) / (1 + r), r = e^(-1/len) */
+        float *back = fos_port_alloc(n * (int) sizeof(float));
+        float *src = fos_port_alloc(n * (int) sizeof(float));
+        if (!back || !src) { fos_port_free(back); fos_port_free(src); return 0; }
+        memcpy(back, g, (size_t) n * sizeof(float));
+        memcpy(src, g, (size_t) n * sizeof(float));
+        glow_trail(g, w, h, ux, uy, len, two);
+        glow_trail(back, w, h, -ux, -uy, len, two);
+        const float r = expf(-1.0f / len);
+        for (int i = 0; i < n; i++) g[i] = (g[i] + back[i] - (1 - r) * src[i]) / (1 + r);
+        fos_port_free(back);
+        fos_port_free(src);
+    }
+    else glow_trail(g, w, h, -ux, -uy, len, two);
+    /* Softness: the trail's width across it */
+    const float sv = (f->s0 + f->s1 * d->bloom_softness / 100.0f) * px;
+    if (d->bloom_direction == 0)
+    {
+        int r = (int) ((sqrtf(4 * sv * sv + 1) - 1) / 2 + 0.5f);
+        for (int i = 0; r >= 1 && i < 3; i++) glow_box(g, w, h, r, 0, line);
+    }
+    else glow_gauss(g, w, h, sv, line);
+    const float gain = f->g0 * expf(f->gr * ur + f->gr2 * ur * ur) * powf(d->bloom_amount / 50.0f, f->ga);
+    const float tint[3] = { expf(f->wR * uw), f->tg, f->tb * expf(f->wB * uw) };
+    for (int i = 0; i < n; i += 3)
+    {
+        float v[3];
+        for (int c = 0; c < 3; c++) v[c] = g[i + c] > 0 ? powf(gain * g[i + c], 1 / f->q) : 0;
+        float l = 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2];
+        for (int c = 0; c < 3; c++)
+        {
+            float o = (l + (v[c] - l) * f->sat) * tint[c];
+            g[i + c] = o < 0 ? 0 : o;
+        }
+    }
+    glow_gamma(f->gm);
+    return 1;
+}
+
 /* the glow's colour and strength: Warmth tints it blue to amber (halation:
  * orange to deep red), Amount sets how bright it lands */
 static void bloom_colour(int style, int amount, int warmth, float k[3])
@@ -3279,10 +3383,7 @@ static void bloom_colour(int style, int amount, int warmth, float k[3])
     {
         if (t >= 0) { k[0] = 1 + 0.35f * t; k[1] = 1 - 0.05f * t; k[2] = 1 - 0.75f * t; }
         else        { k[0] = 1 + 0.40f * t; k[1] = 1 + 0.12f * t; k[2] = 1 - 0.30f * t; }
-        gain = style == FOS_BLOOM_DIFFUSION ? 2.2f * a
-             : style == FOS_BLOOM_MOTION    ? 2.4f * a
-             : style == FOS_BLOOM_STREAK    ? 4.5f * powf(a, 1.25f)
-             :                                1.1f * powf(a, 1.2f);
+        gain = style == FOS_BLOOM_DIFFUSION ? 2.2f * a : 1.1f * powf(a, 1.2f);
     }
     for (int c = 0; c < 3; c++) k[c] *= gain;
 }
@@ -3306,6 +3407,14 @@ static int bloom_build(struct fos_dev *d)
     }
     float *g = d->bloom;
     const float cs = BGW / 360.0f;      /* the sizes below are in cells of a 360-wide grid */
+    if (style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK)
+    {
+        int ok = trail_build(d, g, two, line);
+        fos_port_free(two);
+        fos_port_free(line);
+        if (!ok) { fos_port_free(d->bloom); d->bloom = 0; }
+        return ok;
+    }
 
     /* Range: 0 gathers only the near-white, 100 reaches down into the mid
      * tones; a soft knee, so nothing starts glowing with an edge */
@@ -3322,9 +3431,8 @@ static int bloom_build(struct fos_dev *d)
                  * glows red as a white one glows white */
                 int m = p[0] > p[1] ? p[0] : p[1];
                 float l = (m > p[2] ? m : p[2]) / 255.0f;
-                /* halation is the film's, and a trail a lens's: only real
-                 * brightness starts one, not a red jersey */
-                if (style == FOS_BLOOM_HALATION || style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK) l = (p[0] * 0.2126f + p[1] * 0.7152f + p[2] * 0.0722f) / 255.0f;
+                /* halation is the film's: only real brightness reaches the backing */
+                if (style == FOS_BLOOM_HALATION) l = (p[0] * 0.2126f + p[1] * 0.7152f + p[2] * 0.0722f) / 255.0f;
                 float s = (l - (t - knee)) / (2 * knee);
                 s = s < 0 ? 0 : s > 1 ? 1 : s * s * (3 - 2 * s);
                 if (style == FOS_BLOOM_HALATION)
@@ -3339,31 +3447,7 @@ static int bloom_build(struct fos_dev *d)
             }
         }
 
-    if (style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK)
-    {
-        /* Direction -100..100 is -90..90 degrees, up to the right positive;
-         * at 0 a motion trail runs off to the left of its light */
-        const float a = d->bloom_direction * 0.9f * 3.14159265f / 180.0f;
-        const float ux = cosf(a), uy = -sinf(a);
-        if (style == FOS_BLOOM_MOTION)
-            glow_trail(g, w, h, ux, uy, cs * (20 + 3.5f * spread), two);
-        else
-        {
-            /* a streak runs both ways: the same trail, one each way, averaged */
-            float *back = fos_port_alloc(n * (int) sizeof(float));
-            if (!back) { fos_port_free(two); fos_port_free(line); fos_port_free(d->bloom); d->bloom = 0; return 0; }
-            memcpy(back, g, (size_t) n * sizeof(float));
-            glow_trail(g, w, h, ux, uy, cs * (30 + 4.0f * spread), two);
-            glow_trail(back, w, h, -ux, -uy, cs * (30 + 4.0f * spread), two);
-            for (int i = 0; i < n; i++) g[i] = 0.5f * (g[i] + back[i]);
-            fos_port_free(back);
-        }
-        /* Softness: the trail's width across, a pixel-fine line up to 50, a
-         * soft ray at 100 -- along the trail it changes nothing */
-        const float sf = d->bloom_softness / 100.0f;
-        glow_gauss(g, w, h, 0.4f + cs * 2.5f * sf * sf * sf, line);
-    }
-    else if (style == FOS_BLOOM_HALATION)
+    if (style == FOS_BLOOM_HALATION)
         glow_halo(g, two, w, h, cs * (0.8f + 0.04f * spread), 3, 0, 0.7f, 0.3f, 0, line);
     else if (style == FOS_BLOOM_DIFFUSION)
         glow_halo(g, two, w, h, cs * (2 + 0.12f * spread), 2.5f, 0, 0.70f, 0.30f, 0, line);
@@ -3372,16 +3456,8 @@ static int bloom_build(struct fos_dev *d)
 
     float k[3];
     bloom_colour(style, d->bloom_amount, d->bloom_warmth, k);
-    /* a trail is squared after its strength: the dim wash a long trail
-     * leaves over everything drops away, and the lines from real light stay,
-     * as Lightroom's do (faint lines at 50, a smear past 60, a wash at 100) */
-    const int sq = style == FOS_BLOOM_MOTION || style == FOS_BLOOM_STREAK;
     for (int i = 0; i < n; i += 3)
-        for (int c = 0; c < 3; c++)
-        {
-            float v = g[i + c] * k[c];
-            g[i + c] = sq ? v * v : v;
-        }
+        for (int c = 0; c < 3; c++) g[i + c] *= k[c];
     fos_port_free(two);
     fos_port_free(line);
     return 1;
@@ -3402,6 +3478,19 @@ static void bloom_mix(const struct fos_dev *d, uint8_t *px, float x, float y)
     const float *c = d->bloom + 3 * (cy1 * BGW + cx0), *e = d->bloom + 3 * (cy1 * BGW + cx1);
     float lin[3], veil = 1;
     const int adds = d->bloom_style == FOS_BLOOM_BLOOM || d->bloom_style == FOS_BLOOM_HALATION;
+    if (d->bloom_style == FOS_BLOOM_MOTION || d->bloom_style == FOS_BLOOM_STREAK)
+    {
+        /* a trail screens in light^(1/gm), as Lightroom's does */
+        for (int k = 0; k < 3; k++)
+        {
+            float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (e[k] - c[k]) * tx;
+            float gl = top + (bot - top) * ty;
+            if (gl > 1) gl = 1;
+            float o = 1 - (1 - glow_enc[px[k]]) * (1 - gl);
+            px[k] = glow_dec[(int) (o * 4096 + 0.5f)];
+        }
+        return;
+    }
     for (int k = 0; k < 3; k++) lin[k] = glow_lin[px[k]];
     if (d->bloom_style == FOS_BLOOM_DIFFUSION)
     {
@@ -3413,8 +3502,8 @@ static void bloom_mix(const struct fos_dev *d, uint8_t *px, float x, float y)
         float top = a[k] + (b[k] - a[k]) * tx, bot = c[k] + (e[k] - c[k]) * tx;
         float gl = top + (bot - top) * ty;
         if (gl > 1) gl = 1;
-        /* bloom and halation add light; the others screen it, so a trail
-         * or a veil doesn't burn out what is already bright */
+        /* bloom and halation add light; diffusion screens it, so its veil
+         * doesn't burn out what is already bright */
         float o = adds ? lin[k] + gl : lin[k] + (1 - lin[k]) * gl * veil;
         if (o > 1) o = 1;
         px[k] = glow_srgb[(int) (o * 4096 + 0.5f)];

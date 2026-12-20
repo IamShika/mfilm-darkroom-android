@@ -85,7 +85,7 @@ final class MfilmNative {
 
     /**
      * Motion and streak's shape for every develop and preview after this:
-     * direction -100..100 (-90..90 degrees, up to the right positive),
+     * direction -180..180 degrees (clockwise positive, as Lightroom's),
      * softness 0..100 (a fine line to a haze).
      */
     static native void glowShape(int direction, int softness);
