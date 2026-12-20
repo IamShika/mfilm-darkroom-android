@@ -21,5 +21,8 @@ Findings (Streak and Motion, `joint.py`, one model per style fitted to its 14 ex
 - At Warmth 0 the glow is slightly warm and about half as saturated as its sources.
 - Softness is the trail's width across: about 0.3 + 1.6 x softness/100 px of a 648-wide frame.
 - +Direction turns clockwise. At Direction 0 a motion trail runs to the right of its light.
-- Engine (`trail_build` in fos_dev.c) against Lightroom, 720x480: Streak 7.8-16.2 levels of 255
-  average (Range 100 worst), Motion 5.5-10.2. Fitted constants: `joint_streak2.json`, `joint_motion2.json`.
+- v1 (`joint.py`, branch glow-fit-v1): engine against Lightroom at 720x480, Streak 7.8-16.2 levels
+  of 255 average (Range 100 worst), Motion 5.5-10.2.
+- v2 (`joint2.py`): fitted on the engine's own 720x480 8-bit print, Range also moves the fall-off
+  length and q, softness is a true gaussian. Streak 7.5-13.0, Motion 5.3-9.5.
+  Constants: `joint2_streak.json`, `joint2_motion.json`.

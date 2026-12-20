@@ -3209,6 +3209,42 @@ static void glow_gauss(float *p, int w, int h, float sigma, float *line)
     for (int k = 0; k < 3; k++) glow_box(p, w, h, r, 0, line);
 }
 
+/* a small gaussian of sigma cells, across (sx) and down (sy), tap by tap:
+ * the width of a trail, a pixel or two, which box passes can't make */
+static void glow_gauss_taps(float *p, int w, int h, float sx, float sy, float *line)
+{
+    for (int pass = 0; pass < 2; pass++)
+    {
+        const float sg = pass ? sy : sx;
+        if (sg < 0.05f) continue;
+        const int r = (int) ceilf(3 * sg), n = pass ? h : w, m = pass ? w : h;
+        const int step = pass ? 3 * w : 3, next = pass ? 3 : 3 * w;
+        float k[64];
+        const int rr = r > 31 ? 31 : r;
+        float sum = 0;
+        for (int i = -rr; i <= rr; i++) sum += k[i + rr] = expf(-0.5f * i * i / (sg * sg));
+        for (int i = 0; i <= 2 * rr; i++) k[i] /= sum;
+        for (int j = 0; j < m; j++)
+        {
+            float *q = p + j * next;
+            for (int c = 0; c < 3; c++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    float v = 0;
+                    for (int t = -rr; t <= rr; t++)
+                    {
+                        int at = i + t < 0 ? 0 : i + t >= n ? n - 1 : i + t;
+                        v += k[t + rr] * q[at * step + c];
+                    }
+                    line[i] = v;
+                }
+                for (int i = 0; i < n; i++) q[i * step + c] = line[i];
+            }
+        }
+    }
+}
+
 /* light dragged along (ux, uy), falling off as e^(-d/len): each cell
  * gathers what lies at x + d * (ux, uy), d >= 0. Doubling steps, so a trail
  * of 256 cells is 11 passes; the frame's outside is dark. */
@@ -3263,23 +3299,25 @@ static void glow_halo(float *p, float *acc, int w, int h, float sigma, float s2,
 
 /* Motion and Streak as fitted to Lightroom's exports of one photo, a slider
  * at a time (tools/glow-calibration): u is a slider's distance from 50 over
- * 50, lengths are in pixels of a 648-wide frame. Off by 5 to 12 levels of
- * 255 on average against Lightroom, where no glow is off by 17 to 72. */
+ * 50, lengths are in pixels of a 648-wide frame. Off by 5 to 13 levels of
+ * 255 on average against Lightroom, where no glow is off by 10 to 72. */
 struct trail_fit
 {
-    float t0, t1, k, k1;        /* the brightest channel that glows: t0 + t1 u(range), knee k e^(k1 u) */
-    float L0, l1;               /* fall-off length L0 e^(l1 u(spread)) */
+    float t0, t1, t2, k, k1;    /* the brightest channel that glows: t0 + t1 u + t2 u^2 (range), knee k e^(k1 u) */
+    float L0, l1, lr;           /* fall-off length L0 e^(l1 u(spread) + lr u(range)) */
     float s0, s1;               /* width across: s0 + s1 softness/100 */
-    float g0, ga, gr, gr2;      /* strength g0 e^(gr u + gr2 u^2) (amount/50)^ga */
-    float gm, q;                /* screened in light^(1/gm); worked on light^q */
+    float g0, ga, gr, gr2;      /* strength g0 e^(gr u + gr2 u^2) (amount/50)^ga, u of range */
+    float gm, q, qr;            /* screened in light^(1/gm); worked on light^(q e^(qr u(range))) */
     float sat, tg, tb, wR, wB;  /* its saturation, tint, and Warmth's pull on red and blue */
 };
 static const struct trail_fit streak_fit = {
-    0.8086f, -0.7190f, 0.2840f, -0.7943f, 45.707f, 1.4417f, 0.3066f, 1.6320f,
-    2.6385f, 0.9455f, -2.4803f, 2.3223f, 2.5022f, 1.4665f, 0.4770f, 1.0078f, 0.9145f, 0.3294f, -0.2486f };
+    0.8082f, -0.8937f, 0.0205f, 0.2576f, -1.1821f, 47.4832f, 1.4527f, -0.2222f,
+    0.1913f, 1.6619f, 2.4808f, 0.8898f, -1.2159f, 1.1751f, 2.4913f, 1.3881f,
+    0.7404f, 0.4534f, 0.9951f, 0.9029f, 0.3270f, -0.2488f };
 static const struct trail_fit motion_fit = {
-    0.8187f, -0.7185f, 0.2796f, -0.8489f, 43.948f, 1.4526f, 0.3924f, 1.6120f,
-    1.4032f, 0.9061f, -1.8984f, 1.7285f, 2.3578f, 1.2922f, 0.5364f, 1.0309f, 0.9126f, 0.3521f, -0.2763f };
+    0.8218f, -0.7585f, -0.0438f, 0.2706f, -0.8893f, 44.5341f, 1.4660f, 0.0274f,
+    0.3079f, 1.5466f, 1.3791f, 0.8536f, -1.3856f, 1.1790f, 2.3240f, 1.2198f,
+    0.3084f, 0.5198f, 1.0255f, 0.9057f, 0.3501f, -0.2757f };
 
 /* a trail is screened in light^(1/gm), as Lightroom's is: these turn a print
  * level into that and back, made for the frame's gm (glow_gamma) */
@@ -3307,7 +3345,7 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
     const struct trail_fit *f = streak ? &streak_fit : &motion_fit;
     const float ur = (d->bloom_range - 50) / 50.0f, us = (d->bloom_spread - 50) / 50.0f;
     const float uw = d->bloom_warmth / 100.0f, px = BGW / 648.0f;
-    const float t = f->t0 + f->t1 * ur;
+    const float t = f->t0 + f->t1 * ur + f->t2 * ur * ur, q = f->q * expf(f->qr * ur);
     float k = f->k * expf(f->k1 * ur);
     if (k < 0.01f) k = 0.01f;
     for (int y = 0; y < h; y++)
@@ -3318,11 +3356,11 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
             float s = ((m > p[2] ? m : p[2]) / 255.0f - (t - k)) / (2 * k);
             s = s < 0 ? 0 : s > 1 ? 1 : s * s * (3 - 2 * s);
             float *o = g + 3 * (y * w + x);
-            for (int c = 0; c < 3; c++) o[c] = s > 0 ? powf(s * glow_lin[p[c]], f->q) : 0;
+            for (int c = 0; c < 3; c++) o[c] = s > 0 ? powf(s * glow_lin[p[c]], q) : 0;
         }
     /* Lightroom turns +Direction clockwise; a motion trail runs off along it */
     const float a = d->bloom_direction * 3.14159265f / 180.0f;
-    const float ux = cosf(a), uy = sinf(a), len = f->L0 * expf(f->l1 * us) * px;
+    const float ux = cosf(a), uy = sinf(a), len = f->L0 * expf(f->l1 * us + f->lr * ur) * px;
     if (streak)
     {
         /* both ways, the light's own cell counted once:
@@ -3342,18 +3380,13 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
     else glow_trail(g, w, h, -ux, -uy, len, two);
     /* Softness: the trail's width across it */
     const float sv = (f->s0 + f->s1 * d->bloom_softness / 100.0f) * px;
-    if (d->bloom_direction == 0)
-    {
-        int r = (int) ((sqrtf(4 * sv * sv + 1) - 1) / 2 + 0.5f);
-        for (int i = 0; r >= 1 && i < 3; i++) glow_box(g, w, h, r, 0, line);
-    }
-    else glow_gauss(g, w, h, sv, line);
+    glow_gauss_taps(g, w, h, d->bloom_direction == 0 ? 0 : sv, sv, line);
     const float gain = f->g0 * expf(f->gr * ur + f->gr2 * ur * ur) * powf(d->bloom_amount / 50.0f, f->ga);
     const float tint[3] = { expf(f->wR * uw), f->tg, f->tb * expf(f->wB * uw) };
     for (int i = 0; i < n; i += 3)
     {
         float v[3];
-        for (int c = 0; c < 3; c++) v[c] = g[i + c] > 0 ? powf(gain * g[i + c], 1 / f->q) : 0;
+        for (int c = 0; c < 3; c++) v[c] = g[i + c] > 0 ? powf(gain * g[i + c], 1 / q) : 0;
         float l = 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2];
         for (int c = 0; c < 3; c++)
         {
