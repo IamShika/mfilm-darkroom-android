@@ -3299,25 +3299,26 @@ static void glow_halo(float *p, float *acc, int w, int h, float sigma, float s2,
 
 /* Motion and Streak as fitted to Lightroom's exports of one photo, a slider
  * at a time (tools/glow-calibration): u is a slider's distance from 50 over
- * 50, lengths are in pixels of a 648-wide frame. Off by 5 to 13 levels of
+ * 50, lengths are in pixels of a 648-wide frame. Off by 5 to 12 levels of
  * 255 on average against Lightroom, where no glow is off by 10 to 72. */
 struct trail_fit
 {
-    float t0, t1, t2, k, k1;    /* the brightest channel that glows: t0 + t1 u + t2 u^2 (range), knee k e^(k1 u) */
-    float L0, l1, lr;           /* fall-off length L0 e^(l1 u(spread) + lr u(range)) */
-    float s0, s1;               /* width across: s0 + s1 softness/100 */
-    float g0, ga, gr, gr2;      /* strength g0 e^(gr u + gr2 u^2) (amount/50)^ga, u of range */
-    float gm, q, qr;            /* screened in light^(1/gm); worked on light^(q e^(qr u(range))) */
-    float sat, tg, tb, wR, wB;  /* its saturation, tint, and Warmth's pull on red and blue */
+    float t0, t1, t2, k, k1, k2;    /* the brightest channel that glows: t0 + t1 u + t2 u^2 (range), knee k e^(k1 u + k2 u^2) */
+    float L0, l1, lr, lr2;          /* fall-off length L0 e^(l1 u(spread) + lr u + lr2 u^2 (range)) */
+    float s0, s1;                   /* width across: s0 + s1 softness/100 */
+    float g0, ga, gr, gr2;          /* strength g0 e^(gr u + gr2 u^2) (amount/50)^ga, u of range */
+    float gm, gmr;                  /* screened in light^(1/(gm e^(gmr u(range)))) */
+    float q, qr, qr2;               /* worked on light^(q e^(qr u + qr2 u^2)), u of range */
+    float sat, satr, tg, tb, wR, wB;/* its saturation (e^(satr u(range))), tint, and Warmth's pull on red and blue */
 };
 static const struct trail_fit streak_fit = {
-    0.8082f, -0.8937f, 0.0205f, 0.2576f, -1.1821f, 47.4832f, 1.4527f, -0.2222f,
-    0.1913f, 1.6619f, 2.4808f, 0.8898f, -1.2159f, 1.1751f, 2.4913f, 1.3881f,
-    0.7404f, 0.4534f, 0.9951f, 0.9029f, 0.3270f, -0.2488f };
+    0.8070f, -0.9672f, -0.0115f, 0.2407f, -1.3900f, -0.0915f, 46.5209f, 1.4527f, -0.5193f,
+    0.5296f, 0.4399f, 1.6012f, 2.4049f, 0.8955f, -0.4860f, 0.5338f, 2.4527f, 0.2283f,
+    1.3879f, 1.2154f, -0.4000f, 0.4252f, 0.4120f, 0.9861f, 0.9050f, 0.3333f, -0.2475f };
 static const struct trail_fit motion_fit = {
-    0.8218f, -0.7585f, -0.0438f, 0.2706f, -0.8893f, 44.5341f, 1.4660f, 0.0274f,
-    0.3079f, 1.5466f, 1.3791f, 0.8536f, -1.3856f, 1.1790f, 2.3240f, 1.2198f,
-    0.3084f, 0.5198f, 1.0255f, 0.9057f, 0.3501f, -0.2757f };
+    0.8218f, -0.7585f, -0.0438f, 0.2706f, -0.8893f, 0.0000f, 44.5341f, 1.4660f, 0.0274f,
+    0.0000f, 0.3079f, 1.5466f, 1.3791f, 0.8536f, -1.3856f, 1.1790f, 2.3240f, 0.0000f,
+    1.2198f, 0.3084f, 0.0000f, 0.5198f, 0.0000f, 1.0255f, 0.9057f, 0.3501f, -0.2757f };
 
 /* a trail is screened in light^(1/gm), as Lightroom's is: these turn a print
  * level into that and back, made for the frame's gm (glow_gamma) */
@@ -3345,8 +3346,9 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
     const struct trail_fit *f = streak ? &streak_fit : &motion_fit;
     const float ur = (d->bloom_range - 50) / 50.0f, us = (d->bloom_spread - 50) / 50.0f;
     const float uw = d->bloom_warmth / 100.0f, px = BGW / 648.0f;
-    const float t = f->t0 + f->t1 * ur + f->t2 * ur * ur, q = f->q * expf(f->qr * ur);
-    float k = f->k * expf(f->k1 * ur);
+    const float t = f->t0 + f->t1 * ur + f->t2 * ur * ur, q = f->q * expf(f->qr * ur + f->qr2 * ur * ur);
+    const float sat = f->sat * expf(f->satr * ur), gm = f->gm * expf(f->gmr * ur);
+    float k = f->k * expf(f->k1 * ur + f->k2 * ur * ur);
     if (k < 0.01f) k = 0.01f;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
@@ -3360,7 +3362,7 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
         }
     /* Lightroom turns +Direction clockwise; a motion trail runs off along it */
     const float a = d->bloom_direction * 3.14159265f / 180.0f;
-    const float ux = cosf(a), uy = sinf(a), len = f->L0 * expf(f->l1 * us + f->lr * ur) * px;
+    const float ux = cosf(a), uy = sinf(a), len = f->L0 * expf(f->l1 * us + f->lr * ur + f->lr2 * ur * ur) * px;
     if (streak)
     {
         /* both ways, the light's own cell counted once:
@@ -3390,11 +3392,11 @@ static int trail_build(struct fos_dev *d, float *g, float *two, float *line)
         float l = 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2];
         for (int c = 0; c < 3; c++)
         {
-            float o = (l + (v[c] - l) * f->sat) * tint[c];
+            float o = (l + (v[c] - l) * sat) * tint[c];
             g[i + c] = o < 0 ? 0 : o;
         }
     }
-    glow_gamma(f->gm);
+    glow_gamma(gm);
     return 1;
 }
 

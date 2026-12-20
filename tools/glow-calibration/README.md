@@ -26,3 +26,7 @@ Findings (Streak and Motion, `joint.py`, one model per style fitted to its 14 ex
 - v2 (`joint2.py`): fitted on the engine's own 720x480 8-bit print, Range also moves the fall-off
   length and q, softness is a true gaussian. Streak 7.5-13.0, Motion 5.3-9.5.
   Constants: `joint2_streak.json`, `joint2_motion.json`.
+- v3 (Streak only, `joint2.py streak` with `k2`, `qr2`, `lr2`, `satr`, `gmr`; Range 0 and 100 counted
+  twice): Range bends every part of the model, so both ends fit at once. Streak Range 0 10.2 to 8.4
+  (blacks and highlights now level with Lightroom's), Range 100 13.0 to 12.1. Constants:
+  `joint2_streak4.json`. Motion keeps v2.
