@@ -9,6 +9,7 @@ import android.view.MotionEvent;
 import android.util.AttributeSet;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 
 /**
  * The preview picture on its own view: the rendered frame, the original
@@ -32,7 +33,9 @@ public class PreviewView extends View {
     private float split = 0.5f;
     private boolean zoomEnabled = true;
     private float zoom = 1f, panX, panY;
-    private float lastX, lastY;
+    private float lastX, lastY, downX, downY;
+    private boolean draggingSplit;
+    private int touchSlop;
     private OnHoldListener holdListener;
 
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
@@ -59,6 +62,7 @@ public class PreviewView extends View {
 
     private void init(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
+        touchSlop = ViewConfiguration.get(c).getScaledTouchSlop();
         divider.setColor(0xFFE0A33E);
         divider.setStrokeWidth(3f * d);
         knob.setColor(0xFFE0A33E);
@@ -85,12 +89,15 @@ public class PreviewView extends View {
     public void setBitmaps(Bitmap rendered, Bitmap plain) {
         render = rendered;
         original = plain;
+        split = 0.5f;                 // a new print starts with the divider in the middle
+        draggingSplit = false;
         clampPan();
         invalidate();
     }
 
     public void setMode(int m) {
         mode = m;
+        split = 0.5f;
         if (m == MODE_HOLD) resetZoom();
         invalidate();
     }
@@ -194,22 +201,36 @@ public class PreviewView extends View {
         if (zoomEnabled) scaleDetector.onTouchEvent(e);
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                lastX = e.getX();
-                lastY = e.getY();
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                lastX = downX = e.getX();
+                lastY = downY = e.getY();
+                draggingSplit = false;
+                /* a split waits for a sideways drag, so the page can still scroll */
+                if (getParent() != null)
+                    getParent().requestDisallowInterceptTouchEvent(mode == MODE_HOLD || zoom > 1.001f);
                 if (mode == MODE_HOLD && original != null && !original.isRecycled()) setHolding(true);
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (mode == MODE_HOLD) setHolding(false);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (e.getPointerCount() > 1) { lastX = e.getX(); lastY = e.getY(); return true; }
                 if (mode != MODE_HOLD && original != null && !original.isRecycled() && zoom <= 1.001f) {
-                    float vw = Math.max(1, getWidth()), vh = Math.max(1, getHeight());
-                    split = mode == MODE_SIDE
-                            ? clampf(e.getX() / vw, 0.02f, 0.98f)
-                            : clampf(e.getY() / vh, 0.02f, 0.98f);
-                    invalidate();
+                    float dx = e.getX() - downX, dy = e.getY() - downY;
+                    float along = mode == MODE_SIDE ? dx : dy;
+                    float across = mode == MODE_SIDE ? dy : dx;
+                    if (!draggingSplit && Math.abs(along) > touchSlop
+                            && Math.abs(along) > Math.abs(across)) {
+                        draggingSplit = true;
+                        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    if (draggingSplit) {
+                        float vw = Math.max(1, getWidth()), vh = Math.max(1, getHeight());
+                        split = mode == MODE_SIDE
+                                ? clampf(e.getX() / vw, 0.10f, 0.90f)
+                                : clampf(e.getY() / vh, 0.10f, 0.90f);
+                        invalidate();
+                    }
                 } else if (zoom > 1.001f) {
                     panX += e.getX() - lastX;
                     panY += e.getY() - lastY;
@@ -222,6 +243,7 @@ public class PreviewView extends View {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
                 if (holding) setHolding(false);
+                draggingSplit = false;
                 if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
                 return true;
             default:
