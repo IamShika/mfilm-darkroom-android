@@ -35,6 +35,16 @@ JNIEXPORT void JNICALL JNI_FN(stop)(JNIEnv *env, jclass cls)
  * kept decode are all in one darkroom */
 static pthread_mutex_t engine_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* motion and streak's Direction and Softness, as the app last set them: every
+ * develop and preview after takes them */
+static volatile int glow_direction, glow_softness;
+
+JNIEXPORT void JNICALL JNI_FN(glowShape)(JNIEnv *env, jclass cls, jint direction, jint softness)
+{
+    glow_direction = direction;
+    glow_softness = softness;
+}
+
 /* the films from FOSFILMS.BIN, as the camera loads them off its card; the
  * blob has to outlive the films because they point into it */
 static uint8_t *film_blob;
@@ -223,6 +233,7 @@ JNIEXPORT jint JNICALL JNI_FN(develop)(JNIEnv *env, jclass cls, jstring jcr2, js
     else
     {
         fos_dev_adjust(d, shadows, style, amount, range, spread, warmth);
+        fos_dev_glow_shape(d, glow_direction, glow_softness);
         fos_dev_grain(d, grain);
         fos_dev_tone(d, exposure, contrast, highlights, blacks, whites, vibrance, bw);
         fos_dev_film(d, noFilm ? 0 : 1);
@@ -287,6 +298,7 @@ JNIEXPORT jint JNICALL JNI_FN(developImage)(JNIEnv *env, jclass cls, jintArray j
     else
     {
         fos_dev_adjust(d, shadows, style, amount, range, spread, warmth);
+        fos_dev_glow_shape(d, glow_direction, glow_softness);
         fos_dev_grain(d, grain);
         fos_dev_tone(d, exposure, contrast, highlights, blacks, whites, vibrance, bw);
         fos_dev_film(d, noFilm ? 0 : 1);
@@ -499,6 +511,7 @@ JNIEXPORT jint JNICALL JNI_FN(previewRender)(JNIEnv *env, jclass cls, jint film,
         return -1;
     }
     fos_dev_adjust(pv, shadows, style, amount, range, spread, warmth);
+    fos_dev_glow_shape(pv, glow_direction, glow_softness);
     fos_dev_grain(pv, grain);
     fos_dev_tone(pv, exposure, contrast, highlights, blacks, whites, vibrance, bw);
     fos_dev_film(pv, filmOn ? 1 : 0);

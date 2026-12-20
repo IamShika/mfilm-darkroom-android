@@ -108,6 +108,8 @@
     <string name="bloom_range">Range</string>
     <string name="bloom_spread">Spread</string>
     <string name="bloom_warmth">Warmth</string>
+    <string name="bloom_direction">Direction</string>
+    <string name="bloom_softness">Softness</string>
     <string name="working">%1$d of %2$d: %3$s</string>
     <string name="keep_awake">Developing…</string>
     <string name="keep_awake_channel">Developing a roll</string>
