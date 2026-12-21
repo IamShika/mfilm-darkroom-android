@@ -1162,7 +1162,7 @@ public class MainActivity extends Activity {
                 bloomSpread, v -> bloomSpread = v);
         warmthRow = addSlider(bloomBox, getString(R.string.bloom_warmth), -100, 100, 0,
                 bloomWarmth, v -> bloomWarmth = v);
-        directionRow = addSlider(bloomBox, getString(R.string.bloom_direction), -100, 100, 0,
+        directionRow = addSlider(bloomBox, getString(R.string.bloom_direction), -180, 180, 0,
                 bloomDirection, v -> bloomDirection = v);
         softnessRow = addSlider(bloomBox, getString(R.string.bloom_softness), 0, 100, 50,
                 bloomSoftness, v -> bloomSoftness = v);
@@ -1812,7 +1812,7 @@ public class MainActivity extends Activity {
             rangeRow.setTo(clamp(p.range, 0, 100));
             spreadRow.setTo(clamp(p.spread, 0, 100));
             warmthRow.setTo(clamp(p.warmth, -100, 100));
-            directionRow.setTo(clamp(p.direction, -100, 100));
+            directionRow.setTo(clamp(p.direction, -180, 180));
             softnessRow.setTo(clamp(p.softness, 0, 100));
             grainRow.setTo(clamp(p.grain, 0, 200));
             sharpenRow.setTo(clamp(p.sharpen, 0, 100));
